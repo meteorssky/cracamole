@@ -28,6 +28,25 @@ jobs:
       - run: cargo test --workspace -- --ignored
         env:
           STRESS_ITERS: '20000'
+  desktop-gpui:
+    # 獨立 workspace，主 workspace 的指令不會涵蓋它。
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      RUST_MIN_STACK: '536870912'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --manifest-path desktop-gpui/Cargo.toml --locked
+  audit:
+    # 比對兩份 lockfile 與 RustSec 已知漏洞資料庫。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+      - run: cargo audit --file desktop-gpui/Cargo.lock
   docker:
     runs-on: ubuntu-latest
     steps:

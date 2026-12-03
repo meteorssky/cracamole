@@ -247,16 +247,43 @@ pub fn sanitize_paste(text: &str) -> String {
 
 pub const PASTE_LIMIT: usize = 256 * 1024;
 
-const CONTROL_L: u32 = 0xffe3;
+pub const SHIFT_L: u32 = 0xffe1;
+pub const CONTROL_L: u32 = 0xffe3;
+pub const ALT_L: u32 = 0xffe9;
+const DELETE: u32 = 0xffff;
 
-/// GPUI 按鍵 → X11 keysym 的按下／放開序列；無法對應時回傳空序列。
-pub fn key_events(keystroke: &Keystroke) -> Vec<(u32, bool)> {
-    let named = match keystroke.key.as_str() {
+/// Ctrl+Alt+Del 的按下／放開序列（本機系統會攔截實體按鍵，改由按鈕送出）。
+pub const CTRL_ALT_DEL: [(u32, bool); 6] = [
+    (CONTROL_L, true),
+    (ALT_L, true),
+    (DELETE, true),
+    (DELETE, false),
+    (ALT_L, false),
+    (CONTROL_L, false),
+];
+
+/// 字元 → X11 keysym（Latin-1 直接對應，其餘用 Unicode keysym）。
+pub fn char_keysym(c: char) -> u32 {
+    match c {
+        '
+' | '' => 0xff0d,
+        '	' => 0xff09,
+        c if (c as u32) <= 0xff => c as u32,
+        c => 0x0100_0000 | c as u32,
+    }
+}
+
+/// GPUI 按鍵 → X11 keysym；無法對應時回傳 None。修飾鍵另由修飾鍵事件送出。
+pub fn keysym(keystroke: &Keystroke) -> Option<u32> {
+    let key = keystroke.key.as_str();
+    let named = match key {
         "enter" => Some(0xff0d),
         "backspace" => Some(0xff08),
         "tab" => Some(0xff09),
         "escape" => Some(0xff1b),
-        "delete" => Some(0xffff),
+        "delete" => Some(DELETE),
+        "insert" => Some(0xff63),
+        "menu" => Some(0xff67),
         "home" => Some(0xff50),
         "left" => Some(0xff51),
         "up" => Some(0xff52),
@@ -266,39 +293,25 @@ pub fn key_events(keystroke: &Keystroke) -> Vec<(u32, bool)> {
         "pagedown" => Some(0xff56),
         "end" => Some(0xff57),
         "space" => Some(0x20),
-        _ => None,
+        // F1–F12
+        _ => key
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|n| (1..=12).contains(n))
+            .map(|n| 0xffbd + n),
     };
-    let control = keystroke.modifiers.control;
-    let symbol = named.or_else(|| {
-        let text = if control {
-            Some(keystroke.key.as_str())
-        } else {
-            keystroke.key_char.as_deref()
-        };
-        let mut chars = text?.chars();
-        let first = chars.next()?;
-        if chars.next().is_some() || first.is_control() {
-            return None;
-        }
-        Some(if (first as u32) <= 0xff {
-            first as u32
-        } else {
-            0x0100_0000 | first as u32
-        })
-    });
-    let Some(symbol) = symbol else {
-        return Vec::new();
-    };
-    if control {
-        vec![
-            (CONTROL_L, true),
-            (symbol, true),
-            (symbol, false),
-            (CONTROL_L, false),
-        ]
-    } else {
-        vec![(symbol, true), (symbol, false)]
+    if named.is_some() {
+        return named;
     }
+    // Ctrl／Alt 組合時 key_char 可能是空的或被配置改寫，改用鍵名。
+    let modified = keystroke.modifiers.control || keystroke.modifiers.alt;
+    let text = match keystroke.key_char.as_deref() {
+        Some(text) if !modified => text,
+        _ => key,
+    };
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    (chars.next().is_none() && !first.is_control()).then(|| char_keysym(first))
 }
 
 #[cfg(test)]
@@ -347,18 +360,17 @@ mod tests {
     }
 
     #[test]
-    fn printable_named_and_control_keys_map_to_keysyms() {
-        assert_eq!(
-            key_events(&stroke("a", Some("a"), false)),
-            vec![(0x61, true), (0x61, false)]
-        );
-        assert_eq!(key_events(&stroke("enter", None, false))[0], (0xff0d, true));
-        assert_eq!(
-            key_events(&stroke("c", None, true)),
-            vec![(CONTROL_L, true), (0x63, true), (0x63, false), (CONTROL_L, false)]
-        );
+    fn printable_named_and_function_keys_map_to_keysyms() {
+        assert_eq!(keysym(&stroke("a", Some("a"), false)), Some(0x61));
+        assert_eq!(keysym(&stroke("a", Some("A"), false)), Some(0x41));
+        assert_eq!(keysym(&stroke("enter", None, false)), Some(0xff0d));
+        assert_eq!(keysym(&stroke("insert", None, false)), Some(0xff63));
+        assert_eq!(keysym(&stroke("f1", None, false)), Some(0xffbe));
+        assert_eq!(keysym(&stroke("f12", None, false)), Some(0xffc9));
+        assert_eq!(keysym(&stroke("f", Some("f"), false)), Some(0x66));
+        assert_eq!(keysym(&stroke("c", None, true)), Some(0x63));
         // 中文字元使用 Unicode keysym。
-        assert_eq!(key_events(&stroke("x", Some("中"), false))[0].0, 0x0100_0000 | 0x4e2d);
-        assert!(key_events(&stroke("f13", None, false)).is_empty());
+        assert_eq!(keysym(&stroke("x", Some("中"), false)), Some(0x0100_0000 | 0x4e2d));
+        assert_eq!(keysym(&stroke("f13", None, false)), None);
     }
 }

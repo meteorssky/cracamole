@@ -123,6 +123,8 @@ location / {
 - 環境變數：`CRACAMOLE_ADMIN_USERNAME`／`CRACAMOLE_ADMIN_PASSWORD`（≥12 字元）、`CRACAMOLE_DESKTOP_DATA_DIR`、`CRACAMOLE_DESKTOP_SESSION_MAX_SECS`（1–28800，預設 8 小時，無效值會報錯退出）。
 - 桌面資料存於 `%LOCALAPPDATA%\cracamole-desktop`，**不可與 Web 的 `CRACAMOLE_DATA_DIR` 設為同一目錄**，也不會自動遷移 Web 連線。
 - 測試：`cd desktop-gpui; cargo test`（設 `RUST_MIN_STACK=536870912`）。
+- **遠端輸入**：支援按鍵按住／放開、Shift／Ctrl／Alt 組合、F1–F12、Insert、滾輪、Ctrl+Alt+Del 按鈕與輸入法組字文字。Win 鍵不轉送，Alt+F4 保留給本機視窗。
+- **相較 Win32 版仍缺**：「上一個連線／最近連線」快速切換；左右修飾鍵不區分。
 - **驗收狀態**：自動化測試涵蓋本機 Telnet／SSH／RDP fixture 與最小 RFB 伺服器；實機可見畫面、實體輸入、輸入法、高 DPI 與真實 Windows／xrdp 服務**尚待驗收**。
 - 設計準則詳見 [`web/GUIDELINES.md`](web/GUIDELINES.md) §5.1、§11、§12。
 

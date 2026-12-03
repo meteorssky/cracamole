@@ -34,6 +34,8 @@ const TEXT: u32 = 0xf4f4f5;
 const MUTED: u32 = 0x9aa1b1;
 const ACCENT: u32 = 0x7c5cff;
 const OK: u32 = 0x22c55e;
+/// 遠端畫面的按鍵情境名稱。
+const SESSION_CONTEXT: &str = "RemoteSession";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -61,6 +63,16 @@ struct Live {
     requested: (u32, u32),
     /// 目前按下的滑鼠按鈕（Guacamole 遮罩：1 左、2 中、4 右）。
     mask: u32,
+    /// 最後一次送出的遠端座標；在影像外放開按鈕時使用。
+    pointer: (u32, u32),
+    /// 精確捲動（觸控板）尚未累積成一格的像素。
+    scroll: f32,
+    /// 目前按住的按鍵（GPUI 鍵名 → 已送出的 keysym）。
+    held: BTreeMap<String, u32>,
+    /// 目前按住的修飾鍵。
+    modifiers: Modifiers,
+    /// 輸入法組字中的文字（尚未送出）。
+    composing: String,
     read_only: bool,
     allow_copy: bool,
     allow_paste: bool,
@@ -125,6 +137,8 @@ struct Library {
     probing: bool,
     notice: Option<String>,
     live: Option<Live>,
+    /// 最近一次繪製的遠端影格；換新影格時須從 GPU 圖集移除。
+    painted: Option<Arc<RenderImage>>,
     focus: FocusHandle,
     connections: Vec<PublicConnection>,
     pinned: Vec<String>,
@@ -301,7 +315,19 @@ impl Library {
         let host = field(window, cx, "主機名稱或位址");
         let port = field(window, cx, "連接埠（留空使用預設）");
         let user = field(window, cx, "帳號");
+        // 介面框架在根層綁定了 Tab、Shift+Tab 與 Ctrl+C；遠端工作階段內必須原樣送出。
+        cx.bind_keys(["tab", "shift-tab", "ctrl-c"].map(|key| KeyBinding::new(key, NoAction, Some(SESSION_CONTEXT))));
+        let focus = cx.focus_handle();
+        // 失去焦點或切換視窗時放開所有按鍵，避免遠端卡鍵。
+        cx.on_blur(&focus, window, |this, _, _| this.release_input()).detach();
+        cx.observe_window_activation(window, |this, window, _| {
+            if !window.is_window_active() {
+                this.release_input();
+            }
+        })
+        .detach();
         Self {
+            painted: None,
             sidebar_collapsed: false,
             saved_trust: None,
             confirm_forget: false,
@@ -326,7 +352,7 @@ impl Library {
             probing: false,
             notice: None,
             live: None,
-            focus: cx.focus_handle(),
+            focus,
             connections,
             pinned,
             selected: None,
@@ -663,6 +689,11 @@ impl Library {
             size: (0, 0),
             requested,
             mask: 0,
+            pointer: (0, 0),
+            scroll: 0.0,
+            held: BTreeMap::new(),
+            modifiers: Modifiers::default(),
+            composing: String::new(),
             read_only,
             allow_copy,
             allow_paste,
@@ -748,9 +779,13 @@ impl Library {
             f32::from(position.y - view.origin.y),
         );
         let view_size = (f32::from(view.size.width), f32::from(view.size.height));
-        let Some((x, y)) = remote::to_remote(local, view_size, live.size) else {
-            return;
+        let (x, y) = match remote::to_remote(local, view_size, live.size) {
+            Some(point) => point,
+            // 在影像外放開按鈕仍須送出，否則遠端按鈕會一直按著。
+            None if button.is_some_and(|(bit, pressed)| !pressed && live.mask & bit != 0) => live.pointer,
+            None => return,
         };
+        live.pointer = (x, y);
         if let Some((bit, pressed)) = button {
             if pressed {
                 live.mask |= bit;
@@ -795,14 +830,162 @@ impl Library {
         cx.notify();
     }
 
-    fn send_key(&mut self, keystroke: &Keystroke) {
-        let Some(live) = self.live.as_ref().filter(|live| !live.ended) else {
+    fn live_mut(&mut self) -> Option<&mut Live> {
+        self.live.as_mut().filter(|live| !live.ended)
+    }
+
+    /// 送出一個按鍵狀態。放開事件送不出去時中斷連線，避免遠端卡鍵。
+    fn send_sym(live: &Live, keysym: u32, pressed: bool) {
+        if live.input.try_send(RemoteInput::Key { keysym, pressed }).is_err() && !pressed {
+            live.cancel.cancel();
+        }
+    }
+
+    /// 回傳 true 表示按鍵已送往遠端（呼叫端應停止傳遞，避免系統再產生文字）。
+    fn key_down(&mut self, event: &KeyDownEvent) -> bool {
+        let keystroke = &event.keystroke;
+        let Some(live) = self.live_mut() else {
+            return false;
+        };
+        // Alt+F4 保留給本機視窗；AltGr 與死鍵組字交給系統產生文字。
+        if (keystroke.modifiers.alt && keystroke.key == "f4")
+            || (event.prefer_character_input && keystroke.key_char.is_some())
+        {
+            return false;
+        }
+        let Some(keysym) = remote::keysym(keystroke) else {
+            return false;
+        };
+        live.held.insert(keystroke.key.clone(), keysym);
+        Self::send_sym(live, keysym, true);
+        true
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent) {
+        if let Some(live) = self.live_mut() {
+            if let Some(keysym) = live.held.remove(&event.keystroke.key) {
+                Self::send_sym(live, keysym, false);
+            }
+        }
+    }
+
+    fn modifiers_changed(&mut self, modifiers: Modifiers) {
+        let Some(live) = self.live_mut() else {
             return;
         };
-        for (keysym, pressed) in remote::key_events(keystroke) {
-            // 佇列已滿時丟棄輸入，不阻塞介面。
-            let _ = live.input.try_send(RemoteInput::Key { keysym, pressed });
+        let changes = [
+            (live.modifiers.shift, modifiers.shift, remote::SHIFT_L),
+            (live.modifiers.control, modifiers.control, remote::CONTROL_L),
+            (live.modifiers.alt, modifiers.alt, remote::ALT_L),
+        ];
+        if changes.iter().all(|(was, is, _)| was == is) {
+            return;
         }
+        // 鍵名會隨修飾鍵改變（例如 / 與 ?），先放開一般鍵，避免之後對不上。
+        for keysym in std::mem::take(&mut live.held).into_values() {
+            Self::send_sym(live, keysym, false);
+        }
+        for (was, is, keysym) in changes {
+            if was != is {
+                Self::send_sym(live, keysym, is);
+            }
+        }
+        live.modifiers = modifiers;
+    }
+
+    /// 放開所有按住的按鍵、修飾鍵與滑鼠按鈕。
+    fn release_input(&mut self) {
+        self.modifiers_changed(Modifiers::default());
+        let Some(live) = self.live_mut() else {
+            return;
+        };
+        for keysym in std::mem::take(&mut live.held).into_values() {
+            Self::send_sym(live, keysym, false);
+        }
+        if std::mem::take(&mut live.mask) != 0 {
+            let (x, y) = live.pointer;
+            let _ = live.input.try_send(RemoteInput::Mouse { x, y, mask: 0 });
+        }
+    }
+
+    /// 輸入法或系統組字完成的文字。
+    fn type_text(&mut self, text: &str) {
+        let Some(live) = self.live_mut() else {
+            return;
+        };
+        // AltGr 會以 Ctrl+Alt 呈現；輸入文字時先放開，完成後恢復。
+        let altgr = live.modifiers.control && live.modifiers.alt;
+        if altgr {
+            Self::send_sym(live, remote::CONTROL_L, false);
+            Self::send_sym(live, remote::ALT_L, false);
+        }
+        // 與貼上相同：不讓 ESC 等控制字元混入文字輸入。
+        for keysym in remote::sanitize_paste(text).chars().map(remote::char_keysym) {
+            Self::send_sym(live, keysym, true);
+            Self::send_sym(live, keysym, false);
+        }
+        if altgr {
+            Self::send_sym(live, remote::CONTROL_L, true);
+            Self::send_sym(live, remote::ALT_L, true);
+        }
+    }
+
+    fn send_ctrl_alt_del(&mut self) {
+        self.release_input();
+        if let Some(live) = self.live_mut().filter(|live| !live.read_only) {
+            for (keysym, pressed) in remote::CTRL_ALT_DEL {
+                Self::send_sym(live, keysym, pressed);
+            }
+        }
+    }
+
+    /// 滾輪：滑鼠每個事件算一格，觸控板每 40 像素一格（遮罩 8 向上、16 向下）。
+    fn send_wheel(&mut self, event: &ScrollWheelEvent) {
+        let Some(live) = self.live_mut() else {
+            return;
+        };
+        let steps = match event.delta {
+            ScrollDelta::Lines(lines) if lines.y != 0.0 => lines.y.signum() as i32,
+            ScrollDelta::Lines(_) => 0,
+            ScrollDelta::Pixels(pixels) => {
+                live.scroll += f32::from(pixels.y);
+                let steps = (live.scroll / 40.0) as i32;
+                live.scroll -= steps as f32 * 40.0;
+                steps.clamp(-10, 10)
+            }
+        };
+        self.send_mouse(event.position, None);
+        let bit = if steps > 0 { 8 } else { 16 };
+        for _ in 0..steps.unsigned_abs() {
+            self.send_mouse(event.position, Some((bit, true)));
+            self.send_mouse(event.position, Some((bit, false)));
+        }
+    }
+
+    fn ctrl_alt_del_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.live.as_ref().is_some_and(|live| !live.ended && !live.read_only) {
+            return div().into_any_element();
+        }
+        div()
+            .id("ctrl-alt-del")
+            .px_4()
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(PANEL))
+            .text_color(rgb(TEXT))
+            .cursor_pointer()
+            .child("Ctrl+Alt+Del")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.send_ctrl_alt_del();
+                window.focus(&this.focus, cx);
+            }))
+            .test_support()
+            .aria_label("送出 Ctrl+Alt+Del")
+            .into_any_element()
     }
 
     /// 以欄位內容建立草稿並以共用規則驗證；成功時加入清單並關閉編輯器。
@@ -2131,7 +2314,15 @@ fn pill(id: &'static str, label: String, active: bool) -> Stateful<Div> {
 }
 
 impl Render for Library {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 每張 RenderImage 都會佔用 GPU 圖集；換掉已繪製的影格時必須移除。
+        let current = self.live.as_ref().and_then(|live| live.frame.clone());
+        let unchanged = matches!((&self.painted, &current), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+        if !unchanged {
+            if let Some(old) = std::mem::replace(&mut self.painted, current) {
+                let _ = window.drop_image(old);
+            }
+        }
         if self.auth.is_some() {
             return self.login_view(cx).into_any_element();
         }
@@ -2350,6 +2541,7 @@ impl Render for Library {
                             .gap_2()
                             .child(self.manage_buttons(selected_name.is_some(), cx))
                             .child(self.paste_button(cx))
+                            .child(self.ctrl_alt_del_button(cx))
                             .child(self.action_button(selected_name.is_some(), cx)),
                     ),
             )
@@ -2358,8 +2550,29 @@ impl Render for Library {
                     div()
                         .id("session")
                         .track_focus(&self.focus)
-                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
-                            this.send_key(&event.keystroke);
+                        .key_context(SESSION_CONTEXT)
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                            if this.key_down(event) {
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| this.key_up(event)))
+                        .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+                            this.modifiers_changed(event.modifiers);
+                        }))
+                        .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                            this.send_wheel(event);
+                            cx.stop_propagation();
+                        }))
+                        .on_any_mouse_down(cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, _| {
+                            this.send_mouse(event.position, Some((1, false)));
+                        }))
+                        .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, event: &MouseUpEvent, _, _| {
+                            this.send_mouse(event.position, Some((2, false)));
+                        }))
+                        .on_mouse_up_out(MouseButton::Right, cx.listener(|this, event: &MouseUpEvent, _, _| {
+                            this.send_mouse(event.position, Some((4, false)));
                         }))
                         .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
                             this.send_mouse(event.position, None);
@@ -2384,7 +2597,14 @@ impl Render for Library {
                         }))
                         .child({
                             let view = self.view.clone();
-                            canvas(move |bounds, _, _| view.set(bounds), |_, _, _, _| {})
+                            let focus = self.focus.clone();
+                            let entity = cx.entity();
+                            canvas(
+                                move |bounds, _, _| view.set(bounds),
+                                move |bounds, _, window, cx| {
+                                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+                                },
+                            )
                                 .absolute()
                                 .size_full()
                         })
@@ -2455,6 +2675,55 @@ impl Render for Library {
             })
             .child(stage)
             .into_any_element()
+    }
+}
+
+/// 遠端畫面的文字輸入（中文等輸入法）。只送出組字完成的文字，不保留本機文件內容。
+impl EntityInputHandler for Library {
+    fn text_for_range(&mut self, _: std::ops::Range<usize>, _: &mut Option<std::ops::Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
+        let length = self.live.as_ref()?.composing.encode_utf16().count();
+        (length > 0).then_some(0..length)
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(live) = self.live_mut() {
+            live.composing.clear();
+        }
+    }
+
+    fn replace_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(live) = self.live_mut() {
+            if !std::mem::take(&mut live.composing).is_empty() {
+                live.status = "已連線".into();
+            }
+        }
+        self.type_text(text);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, text: &str, _: Option<std::ops::Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(live) = self.live_mut() {
+            live.composing = text.to_string();
+            live.status = if text.is_empty() { "已連線".into() } else { format!("輸入中：{text}") };
+        }
+        cx.notify();
+    }
+
+    fn bounds_for_range(&mut self, _: std::ops::Range<usize>, element_bounds: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        // 候選字視窗放在遠端畫面左上角。
+        Some(Bounds::new(element_bounds.origin, size(px(1.), px(20.))))
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
     }
 }
 
@@ -3029,6 +3298,32 @@ mod tests {
             );
         })
         .unwrap();
+        // Tab、Ctrl+C（框架預設會攔截）、功能鍵、滾輪、輸入法文字與 Ctrl+Alt+Del。
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("tab", cx);
+            window.press("ctrl-c", cx);
+            window.press("f5", cx);
+            window.scroll("session", gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -3.)), cx);
+            content.update(cx, |library, cx| {
+                gpui_kit::EntityInputHandler::replace_text_in_range(library, None, "中", window, cx);
+            });
+            window.render_frame(cx);
+            window.click("ctrl-alt-del", cx);
+        })
+        .unwrap();
+        wait_until(cx, "伺服器收到擴充按鍵與滾輪", |_| {
+            let log = log.lock().unwrap();
+            let keys = [0xff09u32, 0x63, 0xffc2, 0x0100_4e2d, 0xffe3, 0xffe9, 0xffff]
+                .iter()
+                .all(|keysym| {
+                    [1u8, 0].iter().all(|down| {
+                        log.iter().any(|m| m[0] == 4 && m[1] == *down && m[4..8] == keysym.to_be_bytes())
+                    })
+                });
+            let wheel = log.iter().any(|m| m[0] == 5 && m[1] & 16 != 0);
+            keys && wheel
+        });
         wait_until(cx, "伺服器收到按鍵與滑鼠", |_| {
             let log = log.lock().unwrap();
             let key = log

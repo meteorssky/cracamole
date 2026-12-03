@@ -59,18 +59,21 @@ fn run_win32() -> ExitCode {
     }
 }
 
-/// 第一次執行時建置 GPUI 版（元件樹很深，rustc 需要較大的堆疊）。
+/// 每次啟動都做增量建置，避免更新原始碼後仍執行舊版（元件樹很深，rustc 需要較大的堆疊）。
 fn build_gpui(root: &Path) -> bool {
     let mut command = Command::new("cargo");
     command
         .arg("build")
+        .arg("--locked")
         .arg("--manifest-path")
         .arg(root.join("Cargo.toml"))
-        .env("RUST_MIN_STACK", "536870912");
+        .env("RUST_MIN_STACK", "536870912")
+        // 相依套件的建置腳本與巨集會在編譯時執行，不可讓它們讀到管理員密碼。
+        .env_remove("CRACAMOLE_ADMIN_PASSWORD");
     if !cfg!(debug_assertions) {
         command.arg("--release");
     }
-    eprintln!("第一次啟動：建置 GPUI 版（約數分鐘）…");
+    eprintln!("檢查並建置 GPUI 版（第一次約數分鐘）…");
     command.status().is_ok_and(|status| status.success())
 }
 
@@ -86,7 +89,7 @@ fn main() -> ExitCode {
     }
     let root = gpui_root();
     let binary = root.join("target").join(profile()).join(exe(GPUI_BINARY));
-    if !binary.exists() && !build_gpui(&root) {
+    if !build_gpui(&root) {
         eprintln!(
             "GPUI 版建置失敗。可改用 Win32 備援版：cargo run -p cracamole-desktop --bin {WIN32_BINARY} --locked"
         );
