@@ -37,7 +37,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --manifest-path desktop-gpui/Cargo.toml --locked
+      - shell: bash
+        # 失敗時把相關輸出寫成註記，不需下載完整日誌就能判讀。
+        run: |
+          set -o pipefail
+          { cargo test --manifest-path desktop-gpui/Cargo.toml --locked; } 2>&1 | tee out.log || {
+            body=$(grep -E -A12 '^(error|warning: unused)|panicked at|FAILED|^failures' out.log | head -c 30000)
+            [ -n "$body" ] || body=$(tail -n 80 out.log)
+            body=${body//'%'/'%25'}
+            echo "::error::${body//$'
+'/'%0A'}"
+            exit 1
+          }
   audit:
     # 比對兩份 lockfile 與 RustSec 已知漏洞資料庫。
     runs-on: ubuntu-latest
@@ -45,8 +56,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo install cargo-audit --locked
-      - run: cargo audit
-      - run: cargo audit --file desktop-gpui/Cargo.lock
+      - shell: bash
+        # 失敗時把相關輸出寫成註記，不需下載完整日誌就能判讀。
+        run: |
+          set -o pipefail
+          { cargo audit && cargo audit --file desktop-gpui/Cargo.lock; } 2>&1 | tee out.log || {
+            body=$(grep -E -A12 '^(Crate|error)' out.log | head -c 30000)
+            [ -n "$body" ] || body=$(tail -n 80 out.log)
+            body=${body//'%'/'%25'}
+            echo "::error::${body//$'
+'/'%0A'}"
+            exit 1
+          }
   docker:
     runs-on: ubuntu-latest
     steps:
