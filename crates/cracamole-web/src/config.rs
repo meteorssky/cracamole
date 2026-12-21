@@ -8,7 +8,7 @@
 
 /// The server-side WebRTC switch and its optional TURN relay configuration.
 ///
-/// `CRACAMOLE_WEBRTC` defaults to enabled; only an explicit `0` disables it.
+/// `CRACAMOLE_WEBRTC` defaults to disabled; only an explicit `1` enables it.
 /// When disabled the web layer tells the browser not to attempt the H.264
 /// WebRTC media path at all — sessions run on the classic JPEG/PNG display
 /// path — and the tunnel and signaling endpoints ignore WebRTC requests
@@ -62,8 +62,8 @@ impl WebRtcConfig {
         turn_user: Option<String>,
         turn_cred: Option<String>,
     ) -> Result<Self, String> {
-        // Enabled by default; only an explicit "0" turns the media path off.
-        let enabled = webrtc.is_none_or(|value| value.trim() != "0");
+        // Disabled by default; only an explicit "1" turns the media path on.
+        let enabled = webrtc.is_some_and(|value| value.trim() == "1");
         let urls: Vec<String> = turn_url
             .unwrap_or_default()
             .split(',')
@@ -118,26 +118,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_enabled_without_turn() {
+    fn defaults_are_disabled_without_turn() {
         let config = WebRtcConfig::parse(None, None, None, None).unwrap();
-        assert!(config.enabled, "unset CRACAMOLE_WEBRTC must stay enabled");
+        assert!(!config.enabled, "unset CRACAMOLE_WEBRTC must stay disabled");
         assert!(config.turn.is_none());
     }
 
     #[test]
-    fn only_an_explicit_zero_disables_webrtc() {
+    fn only_an_explicit_one_enables_webrtc() {
         let parse = |webrtc: Option<&str>| {
             WebRtcConfig::parse(webrtc.map(str::to_owned), None, None, None).unwrap()
         };
-        assert!(!parse(Some("0")).enabled);
-        assert!(!parse(Some(" 0 ")).enabled, "padded zero still disables");
         assert!(parse(Some("1")).enabled);
-        assert!(parse(Some("")).enabled, "empty value keeps the default");
+        assert!(parse(Some(" 1 ")).enabled, "padded one still enables");
+        assert!(!parse(Some("0")).enabled);
+        assert!(!parse(Some("")).enabled, "empty value keeps the default");
         assert!(
-            parse(Some("yes")).enabled,
+            !parse(Some("yes")).enabled,
             "unknown value keeps the default"
         );
-        assert!(parse(None).enabled);
+        assert!(!parse(None).enabled);
     }
 
     #[test]
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(turn.urls, ["turn:a:3478?transport=udp", "turns:b:5349"]);
         assert_eq!(turn.username, "relay-user");
         assert_eq!(turn.credential, "relay-cred");
-        assert!(config.enabled);
+        assert!(!config.enabled, "TURN alone does not enable WebRTC");
     }
 
     #[test]
