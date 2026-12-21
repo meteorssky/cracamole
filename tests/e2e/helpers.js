@@ -132,8 +132,14 @@ async function addConnection(page, name, protocol, host = 'backend', port = '', 
   await form.getByLabel('帳號', { exact: true }).fill('tester');
   await form.getByLabel('密碼', { exact: true }).fill(password);
   if (protocol === 'rdp') {
-    if (options.ignoreCert !== false) await form.getByRole('checkbox', { name: /不驗證伺服器憑證/ }).check();
-    if (options.certPin) await form.getByLabel('已信任的伺服器憑證指紋（SHA-256）').fill(options.certPin);
+    // The xrdp fixture has no NLA, so the default security mode (nla) cannot reach it.
+    // TLS requires a verified certificate: pin the fixture's own fingerprint unless the
+    // caller wants to exercise the unverified-certificate flow (ignoreCert: false).
+    await form.getByLabel('安全性').selectOption('tls');
+    const pin = options.certPin || (options.ignoreCert !== false
+      ? rdpExec('openssl x509 -in /etc/xrdp/cert.pem -noout -fingerprint -sha256').split('=')[1].trim()
+      : '');
+    if (pin) await form.getByLabel('已信任的伺服器憑證指紋（SHA-256）').fill(pin);
   }
   if (protocol === 'ssh' && options.hostKey) {
     await form.getByLabel('主機金鑰（known_hosts）').fill(options.hostKey);
