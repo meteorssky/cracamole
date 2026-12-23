@@ -219,8 +219,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 
-# 前端（對比度、語法、斷線原因分類，無須 Docker）
-node --test tests/e2e/contrast.test.js tests/e2e/syntax.test.js tests/e2e/reasons.test.js
+# 前端（對比度、語法、斷線原因分類、連線庫篩選，無須 Docker）
+node --test tests/e2e/contrast.test.js tests/e2e/syntax.test.js tests/e2e/reasons.test.js tests/e2e/library-logic.test.js
 
 # 完整瀏覽器 E2E（SSH / Telnet / RDP 測試容器 + Playwright）
 docker compose -p cracamole-e2e -f docker/compose.e2e.yml up -d --build --wait

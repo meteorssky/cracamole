@@ -104,8 +104,9 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-3);
-  /* the floating status bar covers the bottom edge, so keep the last cards clear of it */
-  padding-block-end: calc(var(--statusbar-h) + var(--space-3));
+  /* the floating status bar covers the bottom edge (drawer.js measures it; it wraps when narrow) */
+  padding-block-end: var(--dock-h, var(--statusbar-h));
+  scroll-padding-block-end: calc(var(--dock-h, var(--statusbar-h)) + var(--tap));
   background: var(--surface-raised);
   border-inline-end: 1px solid var(--border);
   overflow-y: auto;
@@ -135,6 +136,31 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
+}
+
+/* sticky inside the scrolling drawer; margin pushes it down when the list is short */
+.drawer__foot {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 7;
+  display: flex;
+  margin-block-start: auto;
+  padding-block: var(--space-1);
+  background: var(--surface-raised);
+  border-block-start: 1px solid var(--border);
+}
+
+.drawer__menu {
+  position: absolute;
+  inset-block-end: 100%;
+  inset-inline-start: 0;
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
 }
 
 .stage {

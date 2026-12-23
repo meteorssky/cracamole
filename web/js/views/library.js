@@ -9,6 +9,7 @@ const statuses = new Map();
 let pinned = new Set();
 let collapsed = new Set();
 let selectedFilter = 'all';
+let selectedProtocol = 'all';
 let sequence = 0;
 let handlers = {};
 const PINNED_GROUP = JSON.stringify(['pinned']);
@@ -83,7 +84,7 @@ function quickCandidate(query, visible) {
   return target;
 }
 
-function matches(connection, query) {
+export function matches(connection, query) {
   if (!query) return true;
   const haystack = [
     connection.name,
@@ -107,16 +108,38 @@ function sorted(list) {
   });
 }
 
-function matchesFilter(connection) {
-  return selectedFilter === 'all' ||
-    (selectedFilter === 'pinned' && pinned.has(connection.id)) ||
-    (selectedFilter === 'recent' && recentUsed.has(connection.id)) ||
-    (selectedFilter === 'connected' && statuses.get(connection.id)?.dot === 'connected') ||
-    connection.protocol === selectedFilter;
+// 篩選判斷（不依賴 DOM）：狀態篩選 ∩ 協定篩選 ∩ 搜尋。
+// exactIds 是搜尋列輸入完整目的地時比對到的連線，只放寬文字搜尋，不放寬兩個篩選。
+export function isVisible(connection, {
+  status = 'all', protocol = 'all', query = '', exactIds = new Set(),
+  pinned = new Set(), recent = new Set(), statuses = new Map(),
+} = {}) {
+  const byStatus = status === 'all' ||
+    (status === 'pinned' && pinned.has(connection.id)) ||
+    (status === 'recent' && recent.has(connection.id)) ||
+    (status === 'connected' && statuses.get(connection.id)?.dot === 'connected');
+  return byStatus &&
+    (protocol === 'all' || connection.protocol === protocol) &&
+    (matches(connection, query) || exactIds.has(connection.id));
+}
+
+// 「已開啟」清單只由 statuses 推導，不受搜尋與篩選影響。
+export function openConnections(list, statuses) {
+  return list.flatMap(connection => {
+    const status = statuses.get(connection.id);
+    return ['connected', 'connecting'].includes(status?.dot) ? [{ connection, status }] : [];
+  });
+}
+
+function matchesFilter(connection, query = '', exactIds = new Set()) {
+  return isVisible(connection, {
+    status: selectedFilter, protocol: selectedProtocol, query, exactIds,
+    pinned, recent: recentUsed, statuses,
+  });
 }
 
 function groupKeys() {
-  return new Set(connections.filter(matchesFilter).map(connection => {
+  return new Set(connections.filter(connection => matchesFilter(connection)).map(connection => {
     if (pinned.has(connection.id)) return PINNED_GROUP;
     const name = groupName(connection);
     return name === null ? UNGROUPED : namedGroup(name);
@@ -145,18 +168,68 @@ function renderRecent() {
   }, connection.name)));
 }
 
+const ICONS = {
+  trusted: ['M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z', 'M9 12l2 2 4-4'],
+  pinnedIdentity: ['M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z', 'M12 8v5', 'M12 16v.01'],
+  readOnly: ['M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z', 'M12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5'],
+};
+
+function policyIcon(name, label, kind = null) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [key, value] of Object.entries({
+    width: '14', height: '14', viewBox: '0 0 24 24', 'aria-hidden': 'true', fill: 'none',
+    stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+  })) svg.setAttribute(key, value);
+  for (const d of ICONS[name]) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return el('span', { class: 'card__policy', title: label, 'data-kind': kind },
+    svg, el('span', { class: 'visually-hidden' }, label));
+}
+
+function statusDot(status) {
+  return el('span', { class: 'card__status', title: status.text },
+    el('span', { class: 'dot', 'data-state': status.dot, 'aria-hidden': 'true' }),
+    el('span', { class: 'visually-hidden' }, status.text));
+}
+
+function renderOpen() {
+  const section = $('open-connections');
+  const list = section.querySelector('ul');
+  const focusedId = list.contains(document.activeElement) ? document.activeElement.dataset.openId : null;
+  const items = openConnections(sorted(connections), statuses);
+  section.hidden = items.length === 0;
+  list.replaceChildren(...items.map(({ connection, status }) => el('li', {},
+    el('button', {
+      class: 'open-list__item', type: 'button', 'data-open-id': connection.id,
+      'data-active': connection.id === active.id ? 'true' : null,
+      'aria-label': '切換至 ' + connection.name + '（' + status.text + '）',
+      title: connection.name + '\n' + endpoint(connection) + '\n' + status.text,
+      onclick: () => handlers.onOpen(connection),
+    },
+    statusDot(status),
+    el('span', { class: 'open-list__name' }, connection.name),
+    el('span', { class: 'badge', 'data-protocol': connection.protocol },
+      protocolLabel(connection.protocol))))));
+  if (focusedId) {
+    const button = [...list.querySelectorAll('button')].find(item => item.dataset.openId === focusedId);
+    (button || $('library-search')).focus({ preventScroll: true });
+  }
+}
+
 function card(connection, inPinnedGroup) {
   // The open button's visible text is just the name (its accessible name "連線 <name>" contains it).
   // The badge and endpoint sit beside it; CSS stretches the button over the whole card.
   const isCurrent = connection.id === active.id;
   const status = statuses.get(connection.id) || { dot: 'idle', text: '未連線' };
-  const statusBadge = el(
-          'span',
-          { class: 'card__status' },
-          el('span', { class: 'dot', 'data-state': status.dot, 'aria-hidden': 'true' }),
-          el('span', {}, status.text),
-        );
   const trusted = connection.params['host-key'] || connection.params['server-cert-sha256'];
+  const readOnly = connection.params['read-only'] === 'true';
+  const trustLabel = !trusted ? null : status.text === '身分不符' ? '已保存指紋' : '已信任';
+  // 開啟按鈕的 ::after 蓋住整張卡片，滑鼠停在任何位置看到的都是這段提示。
+  const summary = [connection.name, '狀態：' + status.text,
+    [trustLabel, readOnly ? '唯讀' : null].filter(Boolean).join('・')].filter(Boolean).join('\n');
   return el(
     'article',
     { class: 'card', 'data-connection-id': connection.id, 'data-pinned-group': inPinnedGroup && groupName(connection) ? 'true' : null, 'data-active': isCurrent ? 'true' : null },
@@ -171,20 +244,20 @@ function card(connection, inPinnedGroup) {
           'data-action': 'open',
           type: 'button',
           'aria-label': '連線 ' + connection.name,
+          title: summary,
           onclick: () => {
             handlers.onOpen(connection);
           },
         },
         displayName(connection, inPinnedGroup),
       ),
-      statusBadge,
+      statusDot(status),
     ),
     el('p', { class: 'card__meta' },
       el('span', { class: 'card__endpoint' }, endpoint(connection)),
-      trusted ? el('span', { class: 'card__policy' },
-        status.text === '身分不符' ? '已保存指紋' : '已信任') : null,
-      connection.params['read-only'] === 'true'
-        ? el('span', { class: 'card__policy' }, '唯讀') : null),
+      trusted ? (trustLabel === '已信任' ? policyIcon('trusted', trustLabel)
+        : policyIcon('pinnedIdentity', trustLabel, 'warning')) : null,
+      readOnly ? policyIcon('readOnly', '唯讀') : null),
     el(
       'div',
       { class: 'card__actions' },
@@ -253,8 +326,7 @@ export function renderLibrary() {
   const exact = target?.explicit ? exactConnections(target) : [];
   const exactIds = new Set(exact.map(connection => connection.id));
   const visible = sorted(connections).filter(connection =>
-    (matches(connection, query) || exactIds.has(connection.id)) &&
-    matchesFilter(connection));
+    matchesFilter(connection, query, exactIds));
   const groups = new Map();
   for (const connection of visible) {
     const name = groupName(connection);
@@ -310,6 +382,7 @@ export function renderLibrary() {
     if (control) control.focus({ preventScroll: true });
     else $('library-search').focus({ preventScroll: true });
   }
+  renderOpen();
   renderRecent();
   const quick = quickCandidate(searchText, visible);
   $('quick-connect').hidden = !quick;
@@ -319,16 +392,17 @@ export function renderLibrary() {
     : '';
   const hint = $('quick-hint');
   hint.textContent = exact.length > 1
-    ? '有多筆符合的連線，請從清單選擇；必要時切換至「全部」。'
+    ? '有多筆符合的連線，請從清單選擇；必要時清除篩選。'
     : exact.length === 1 && !visible.some(connection => connection.id === exact[0].id)
-      ? '符合的連線已被篩選，請切換至「全部」後選擇。' : '';
+      ? '符合的連線已被篩選，請將篩選改回「全部」與「全部協定」後選擇。' : '';
   hint.hidden = !hint.textContent;
   const noMatch = visible.length === 0 && connections.length > 0;
   const emptyMessage = query ? '沒有符合搜尋的連線。' :
+    selectedProtocol !== 'all' ? '沒有符合目前篩選的連線。' :
     ({ pinned: '尚無釘選連線。', recent: '尚無最近連線。', connected: '目前沒有已連線的主機。' }[selectedFilter] || '沒有符合的連線。');
   $('no-match').textContent = emptyMessage;
   $('no-match').hidden = !noMatch;
-  $('clear-library-filter').hidden = !noMatch || (!query && selectedFilter === 'all');
+  $('clear-library-filter').hidden = !noMatch || (!query && selectedFilter === 'all' && selectedProtocol === 'all');
   updateGroupToggle();
   return keys.flatMap(key => groups.get(key).members);
 }
@@ -375,8 +449,16 @@ export function initLibrary(callbacks) {
     }
     renderLibrary();
   });
+  $('protocol-filter').addEventListener('change', event => {
+    selectedProtocol = event.target.value;
+    renderLibrary();
+  });
+  // 瀏覽器重新整理時可能還原下拉選單的值，讓畫面與實際篩選一致。
+  $('protocol-filter').value = selectedProtocol;
   $('clear-library-filter').addEventListener('click', () => {
     selectedFilter = 'all';
+    selectedProtocol = 'all';
+    $('protocol-filter').value = 'all';
     search.value = '';
     for (const item of $('library-filters').querySelectorAll('button[data-filter]')) {
       item.setAttribute('aria-pressed', String(item.dataset.filter === 'all'));

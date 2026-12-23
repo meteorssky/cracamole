@@ -9,6 +9,107 @@
   gap: var(--space-1);
 }
 
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.segmented > .btn {
+  padding-inline: var(--space-1);
+  border-radius: 0;
+  white-space: nowrap;
+}
+
+.segmented > .btn + .btn {
+  margin-inline-start: -1px;
+}
+
+.segmented > .btn:first-child {
+  border-start-start-radius: var(--radius-md);
+  border-end-start-radius: var(--radius-md);
+}
+
+.segmented > .btn:last-child {
+  border-start-end-radius: var(--radius-md);
+  border-end-end-radius: var(--radius-md);
+}
+
+.segmented > .btn:focus-visible {
+  position: relative;
+}
+
+.list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+/* two classes so this wins over .input, which is sized for forms */
+.list-head .list-head__select {
+  inline-size: auto;
+  min-block-size: 2.25rem;
+  padding-block: 0;
+  font-size: var(--text-sm);
+}
+
+.open-list {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.open-list__title {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.open-list__items {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.open-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  inline-size: 100%;
+  min-block-size: 2.25rem;
+  padding: 0 var(--space-2);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.open-list__item[data-active="true"] {
+  border-color: var(--accent-hover);
+  box-shadow: 0 0 0 1px var(--accent-hover);
+}
+
+.open-list__name {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .list-head .list-head__select,
+  .open-list__item {
+    min-block-size: var(--tap);
+  }
+}
+
 .conn-group-container {
   position: relative;
   display: grid;
@@ -89,14 +190,40 @@
   line-height: 1.2;
 }
 
+.card__title > .badge {
+  flex: none;
+  padding-inline: var(--space-1);
+  line-height: 1.2;
+}
+
 .card__status {
+  position: relative;
   display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
+  flex: none;
   margin-inline-start: auto;
-  font-size: var(--text-sm);
-  color: var(--text-muted);
-  white-space: nowrap;
+}
+
+/* 狀態不只靠顏色：未連線空心、連線中半填、已連線實心、結束或失敗為方形。 */
+.card__status .dot {
+  border: 2px solid var(--text-muted);
+  background: transparent;
+}
+
+.card__status .dot[data-state="connected"] {
+  border-color: var(--text-success);
+  background: var(--text-success);
+}
+
+.card__status .dot[data-state="connecting"] {
+  border-color: var(--text-warning);
+  background: linear-gradient(90deg, var(--text-warning) 50%, transparent 50%);
+}
+
+.card__status .dot[data-state="closed"],
+.card__status .dot[data-state="error"] {
+  border-color: var(--text-danger);
+  border-radius: 1px;
+  background: var(--text-danger);
 }
 
 .card__open {
@@ -148,7 +275,14 @@
 }
 
 .card__policy {
+  position: relative;
+  display: inline-flex;
   flex: none;
+  align-items: center;
+}
+
+.card__policy[data-kind="warning"] {
+  color: var(--text-warning);
 }
 
 .card__actions {
@@ -169,9 +303,10 @@
   pointer-events: none;
 }
 
+/* above .drawer__foot, so the actions under the last card stay clickable */
 .card:hover,
 .card:focus-within {
-  z-index: 6;
+  z-index: 8;
 }
 
 .card:hover .card__actions,

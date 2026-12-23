@@ -56,34 +56,49 @@
             <h2>連線庫</h2>
           </div>
           <div class="drawer__actions">
-            <button id="add-connection" class="btn btn--primary btn--small" type="button">新增連線</button>
-            <button id="close-library" class="btn btn--quiet btn--small" type="button" aria-label="收合選單">收合</button>
+            <button id="add-connection" class="btn btn--primary btn--small" type="button" aria-label="新增連線" title="新增連線">＋ 新增</button>
+            <button id="close-library" class="btn btn--quiet btn--small btn--icon" type="button" aria-label="收合選單" title="收合選單">
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
           </div>
         </div>
         <div class="field">
           <label class="field__label visually-hidden" for="library-search">搜尋連線</label>
-          <input class="input" id="library-search" type="search" placeholder="搜尋名稱、主機或協定（按 / 聚焦）" autocomplete="off">
+          <input class="input" id="library-search" type="search" placeholder="搜尋 (/)" autocomplete="off">
         </div>
-        <div class="library-filters" role="group" aria-label="交換連線設定">
-          <button id="export-connections" class="btn btn--small" type="button">匯出設定</button>
-          <button id="import-connections" class="btn btn--small" type="button">匯入設定</button>
-        </div>
-        <div id="library-filters" class="library-filters" role="group" aria-label="篩選連線">
+        <div id="library-filters" class="segmented" role="group" aria-label="篩選連線">
           <button class="btn btn--small" type="button" data-filter="all" aria-pressed="true">全部</button>
           <button class="btn btn--small" type="button" data-filter="pinned" aria-pressed="false">★ 釘選</button>
           <button class="btn btn--small" type="button" data-filter="recent" aria-pressed="false">最近</button>
           <button class="btn btn--small" type="button" data-filter="connected" aria-pressed="false">已連線</button>
-          <button class="btn btn--small" type="button" data-filter="ssh" aria-pressed="false">SSH</button>
-          <button class="btn btn--small" type="button" data-filter="rdp" aria-pressed="false">RDP</button>
-          <button class="btn btn--small" type="button" data-filter="vnc" aria-pressed="false">VNC</button>
-          <button class="btn btn--small" type="button" data-filter="telnet" aria-pressed="false">Telnet</button>
-          <button id="toggle-groups" class="btn btn--small" type="button">全部折疊</button>
+        </div>
+        <div class="list-head">
+          <label class="visually-hidden" for="protocol-filter">協定篩選</label>
+          <select id="protocol-filter" class="input list-head__select">
+            <option value="all">全部協定</option>
+            <option value="ssh">SSH</option>
+            <option value="rdp">RDP</option>
+            <option value="vnc">VNC</option>
+            <option value="telnet">Telnet</option>
+          </select>
+          <button id="toggle-groups" class="btn btn--quiet btn--small" type="button">全部折疊</button>
         </div>
         <p id="quick-hint" class="muted small" role="status" hidden></p>
         <button id="quick-connect" class="btn btn--small" type="button" hidden></button>
+        <section id="open-connections" class="open-list" aria-labelledby="open-connections-title" hidden>
+          <h3 id="open-connections-title" class="open-list__title">已開啟</h3>
+          <ul class="open-list__items"></ul>
+        </section>
         <div id="connections-list" class="card-list"></div>
         <p id="no-match" class="muted small" hidden>沒有符合的連線。</p>
         <button id="clear-library-filter" class="btn btn--quiet btn--small" type="button" hidden>清除搜尋與篩選</button>
+        <div class="drawer__foot">
+          <button id="library-more" class="btn btn--quiet btn--small btn--icon" type="button" aria-label="更多操作" title="更多操作" aria-expanded="false" aria-controls="library-menu">⋯</button>
+          <div id="library-menu" class="drawer__menu" role="group" aria-label="交換連線設定" hidden>
+            <button id="export-connections" class="btn btn--quiet btn--small" type="button">匯出設定</button>
+            <button id="import-connections" class="btn btn--quiet btn--small" type="button">匯入設定</button>
+          </div>
+        </div>
       </aside>
 
       <main id="main" class="stage" tabindex="-1">
