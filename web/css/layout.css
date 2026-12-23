@@ -1,7 +1,17 @@
 /* Page layout: login, top bar, library drawer, stage (terminal), status bar. */
 
+/* The page is one viewport-high column so the insecure-connection banner takes
+   its height out of the workspace instead of pushing the status bar off-screen. */
+body {
+  display: flex;
+  flex-direction: column;
+  block-size: 100vh;
+  block-size: 100dvh;
+}
+
 .login {
-  min-height: 100vh;
+  flex: 1 0 auto;
+  min-height: 0;
   display: grid;
   place-content: center;
   justify-items: center;
@@ -57,8 +67,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr); /* the remote display must never widen the page */
   grid-template-rows: minmax(0, 1fr) auto;
-  block-size: 100vh;
-  block-size: 100dvh;
+  flex: 1 1 0;
+  min-block-size: 0;
 }
 
 .workspace[data-chrome="collapsed"] {
