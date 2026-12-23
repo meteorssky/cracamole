@@ -24,6 +24,9 @@ enum Mode {
     Stubborn,
     /// Send a sync and wait for client ack.
     SyncWait,
+    /// Send this many syncs back to back (same millisecond), then wait until
+    /// the client has answered every one of them.
+    SyncBurst(usize),
     /// Report received params and clipboard as `log` instructions.
     Report,
     /// Paint a known pattern and flush it through the session's channel
@@ -100,6 +103,15 @@ impl ProtocolPlugin for TestPlugin {
                 }
                 Mode::SyncWait => {
                     ctx.tx.sync().await?;
+                    ctx.tx.wait_lag(0).await?;
+                    ctx.tx.send(Instruction::new("nop", ["acked"])).await?;
+                    ctx.tx.cancelled().await;
+                    Ok(())
+                }
+                Mode::SyncBurst(n) => {
+                    for _ in 0..n {
+                        ctx.tx.sync().await?;
+                    }
                     ctx.tx.wait_lag(0).await?;
                     ctx.tx.send(Instruction::new("nop", ["acked"])).await?;
                     ctx.tx.cancelled().await;
@@ -740,6 +752,33 @@ async fn bp_04_sync_lag_waits_for_client_reply() {
         .send(Instruction::new("sync", [sync.args[0].clone()]))
         .await
         .unwrap();
+    assert_eq!(h.client.expect("nop").await.args, vec!["acked"]);
+}
+
+/// guacamole.js answers a `sync` only when its timestamp differs from the
+/// previous one (initially 0). Syncs sharing a millisecond (the idle heartbeat
+/// next to a frame) must therefore still carry distinct, increasing, non-zero
+/// timestamps; otherwise the unanswered ones pile up in the lag accounting
+/// for the rest of the session and every later sync stalls.
+#[tokio::test(start_paused = true)]
+async fn bp_05_syncs_within_one_millisecond_are_all_acknowledged() {
+    const BURST: usize = 8;
+    let mut h = start(Mode::SyncBurst(BURST), 65536, quick_cfg());
+    h.client.handshake("test", &[], 800, 600).await;
+    let mut current = 0u64; // guacamole.js: `var currentTimestamp = 0`
+    for _ in 0..BURST {
+        let sync = h.client.expect("sync").await;
+        let timestamp: u64 = sync.args[0].parse().unwrap();
+        assert!(
+            timestamp > current,
+            "sync {timestamp} after {current} would not be answered by guacamole.js"
+        );
+        current = timestamp;
+        h.client
+            .send(Instruction::new("sync", [sync.args[0].clone()]))
+            .await
+            .unwrap();
+    }
     assert_eq!(h.client.expect("nop").await.args, vec!["acked"]);
 }
 
