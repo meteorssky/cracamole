@@ -82,13 +82,13 @@ function stop() {
 
 export function hideStats() {
   $('stats-panel').hidden = true;
-  $('toggle-stats').setAttribute('aria-pressed', 'false');
+  $('toggle-stats').setAttribute('aria-checked', 'false');
   stop();
 }
 
 function showStats() {
   $('stats-panel').hidden = false;
-  $('toggle-stats').setAttribute('aria-pressed', 'true');
+  $('toggle-stats').setAttribute('aria-checked', 'true');
   render();
   stop();
   timer = setInterval(render, 1000);

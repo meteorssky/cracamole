@@ -139,6 +139,162 @@ export function setDrawerOverlay(overlay) {
   else delete library.dataset.overlay;
 }
 
+// ---- bottom toolbar: one row; what does not fit lives in the "more" menu ----
+
+export const TOOLBAR_LABELS_MIN = 720; // below: icons only
+export const TOOLBAR_SESSION_MIN = 480; // below: fullscreen and disconnect move into the menu
+export const SHORT_VIEWPORT = 500;
+
+// Pure: decides from the toolbar's own width what stays on the row.
+export function toolbarLayout(width, { hasSession = false, connected = false } = {}) {
+  const roomy = hasSession && width >= TOOLBAR_SESSION_MIN;
+  return {
+    labels: width >= TOOLBAR_LABELS_MIN,
+    sessionGroup: roomy,
+    pasteGroup: hasSession && connected,
+    // without a session the middle group is gone, so fullscreen is reached through the menu
+    fullscreen: roomy ? 'bar' : 'menu',
+    disconnect: !hasSession ? 'none' : roomy ? 'bar' : 'menu',
+  };
+}
+
+// Pure: on short screens a new session starts collapsed, until the user has expanded once.
+export function shouldAutoCollapse(viewportHeight, userExpanded) {
+  return !userExpanded && viewportHeight < SHORT_VIEWPORT;
+}
+
+let toolbarState = { hasSession: false, connected: false };
+let userExpandedChrome = false;
+
+export function noteChromeExpanded() {
+  userExpandedChrome = true;
+}
+
+export function autoCollapseChrome() {
+  if (shouldAutoCollapse(window.innerHeight, userExpandedChrome)) setChromeCollapsed(true);
+}
+
+export function setToolbarState(next) {
+  toolbarState = next;
+  renderToolbar();
+}
+
+// Move (never copy) a button between the row and the menu, keeping its state.
+function place(id, inMenu) {
+  const button = $(id);
+  const parent = $(inMenu ? 'menu-session' : 'toolbar-session');
+  if (button.parentElement !== parent) {
+    // Order is fullscreen, then disconnect, wherever they are.
+    const after = id === 'toggle-fullscreen' ? $('disconnect') : null;
+    parent.insertBefore(button, after?.parentElement === parent ? after : null);
+  }
+  button.classList.toggle('statusbar__item', inMenu);
+  if (inMenu) button.tabIndex = -1;
+  else button.removeAttribute('tabindex');
+  return button;
+}
+
+function renderFullscreen() {
+  const button = $('toggle-fullscreen');
+  const inMenu = button.classList.contains('statusbar__item');
+  const full = Boolean(document.fullscreenElement);
+  if (inMenu) {
+    button.setAttribute('role', 'menuitemcheckbox');
+    button.setAttribute('aria-checked', String(full));
+    button.removeAttribute('aria-pressed');
+  } else {
+    button.removeAttribute('role');
+    button.removeAttribute('aria-checked');
+    button.setAttribute('aria-pressed', String(full));
+  }
+  const label = full && !inMenu ? '離開全螢幕' : '全螢幕';
+  button.querySelector('.statusbar__label').textContent = label;
+  button.title = label;
+}
+
+function renderToolbar() {
+  const bar = $('statusbar');
+  const width = bar.clientWidth || window.innerWidth; // 0 while collapsed
+  const layout = toolbarLayout(width, toolbarState);
+  bar.dataset.labels = String(layout.labels);
+  bar.dataset.session = String(toolbarState.hasSession);
+  $('toolbar-session').hidden = !layout.sessionGroup && !layout.pasteGroup;
+  $('paste-group').hidden = !layout.pasteGroup;
+  $('menu-connection').hidden = !toolbarState.connected;
+  $('menu-session').hidden = !toolbarState.hasSession && layout.fullscreen !== 'menu';
+  place('toggle-fullscreen', layout.fullscreen === 'menu');
+  renderFullscreen();
+  const disconnect = place('disconnect', layout.disconnect === 'menu');
+  disconnect.hidden = layout.disconnect === 'none';
+  if (layout.disconnect === 'menu') disconnect.setAttribute('role', 'menuitem');
+  else disconnect.removeAttribute('role');
+}
+
+function setToolbarMenu(open) {
+  $('toolbar-menu').hidden = !open;
+  $('toolbar-more').setAttribute('aria-expanded', String(open));
+}
+
+function menuItems() {
+  return [...$('toolbar-menu').querySelectorAll('button')]
+    .filter(item => !item.disabled && !item.closest('[hidden]'));
+}
+
+function openToolbarMenu(last = false) {
+  setToolbarMenu(true);
+  menuItems().at(last ? -1 : 0)?.focus();
+}
+
+// Esc, outside click and Tab close the menu; arrows move inside it.
+function initToolbarMenu() {
+  const toggle = $('toolbar-more');
+  const menu = $('toolbar-menu');
+  const root = toggle.parentElement;
+  toggle.addEventListener('click', () => {
+    if (menu.hidden) openToolbarMenu();
+    else setToolbarMenu(false);
+  });
+  // Close first and hand focus to the button, so a dialog opened by the item can give it back.
+  menu.addEventListener('click', event => {
+    if (!event.target.closest('button')) return;
+    toggle.focus();
+    setToolbarMenu(false);
+  }, true);
+  root.addEventListener('keydown', event => {
+    if (menu.hidden) {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      event.preventDefault();
+      openToolbarMenu(event.key === 'ArrowUp');
+      return;
+    }
+    if (event.key === 'Tab') {
+      toggle.focus();
+      setToolbarMenu(false);
+      return;
+    }
+    const items = menuItems();
+    const index = items.indexOf(document.activeElement);
+    const next = {
+      ArrowDown: items[(index + 1) % items.length],
+      ArrowUp: items.at(index < 0 ? -1 : index - 1),
+      Home: items[0],
+      End: items.at(-1),
+    }[event.key];
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setToolbarMenu(false);
+      toggle.focus();
+    }
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!menu.hidden && !root.contains(event.target)) setToolbarMenu(false);
+  }, true);
+}
+
 // Collapses the bottom status dock so the SSH/RDP stage gets 100% of the viewport height.
 export function setChromeCollapsed(collapsed) {
   const workspace = $('workspace');
@@ -148,6 +304,7 @@ export function setChromeCollapsed(collapsed) {
   } else {
     delete workspace.dataset.chrome;
   }
+  if (collapsed) setToolbarMenu(false);
   $('statusbar').hidden = collapsed;
   $('chrome-pill').hidden = !collapsed;
   $('collapse-chrome').setAttribute('aria-expanded', String(!collapsed));
@@ -160,9 +317,12 @@ export function isChromeCollapsed() {
 export function initDrawer() {
   initLibraryMenu();
   initCardMenu();
-  // 狀態列浮在抽屜底部上方且窄視窗會換列；依實際高度留白，固定頁尾才不會被蓋住。
+  initToolbarMenu();
+  // 狀態列浮在抽屜底部上方；依實際高度留白（含安全區域），固定頁尾才不會被蓋住。
+  // 同一個觀察者也依工具列自身寬度重新配置按鈕。
   new ResizeObserver(() => {
     $('library').style.setProperty('--dock-h', $('statusbar').offsetHeight + 'px');
+    renderToolbar();
   }).observe($('statusbar'));
   $('toggle-library').addEventListener('click', () => setDrawerOpen(!isDrawerOpen()));
   $('close-library').addEventListener('click', () => {
@@ -187,6 +347,7 @@ export function initDrawer() {
     $('terminal').focus();
   });
   $('expand-chrome').addEventListener('click', () => {
+    noteChromeExpanded();
     setChromeCollapsed(false);
     $('terminal').focus();
   });
@@ -198,9 +359,5 @@ export function initDrawer() {
       toast('瀏覽器不允許切換全螢幕模式。');
     }
   });
-  document.addEventListener('fullscreenchange', () => {
-    const full = Boolean(document.fullscreenElement);
-    $('toggle-fullscreen').setAttribute('aria-pressed', String(full));
-    $('toggle-fullscreen').textContent = full ? '離開全螢幕' : '全螢幕';
-  });
+  document.addEventListener('fullscreenchange', renderFullscreen);
 }
