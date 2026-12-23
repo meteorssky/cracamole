@@ -203,145 +203,162 @@
     </footer>
   </div>
 
-  <dialog id="connection-editor" class="dialog" aria-labelledby="editor-title">
-    <form id="connection-form" class="dialog__form" novalidate>
+  <dialog id="connection-editor" class="dialog dialog--editor" aria-labelledby="editor-title">
+    <form id="connection-form" class="dialog__form editor" novalidate>
       <div class="dialog__head">
         <h2 id="editor-title">新增連線</h2>
         <button id="close-editor" class="btn btn--quiet btn--icon" type="button" aria-label="關閉">✕</button>
       </div>
 
       <div class="dialog__body">
-        <div class="form-grid">
-          <div class="field">
-            <label class="field__label" for="f-name">連線名稱</label>
-            <input class="input" id="f-name" name="name" required maxlength="120" placeholder="例如：開發主機" aria-describedby="error-name">
-            <p class="field__error" id="error-name" hidden></p>
-          </div>
-          <fieldset class="field protocol-field">
-            <legend class="field__label">協定</legend>
-            <div id="f-protocol" class="protocol-segments"></div>
-            <p class="field__error" id="error-protocol" hidden></p>
-          </fieldset>
-        </div>
-        <div class="field">
-          <label class="field__label" for="f-group">所屬群組（選填）</label>
-          <input class="input" id="f-group" name="group" list="editor-group-options" maxlength="116" placeholder="選擇既有群組或輸入新群組" aria-describedby="error-group">
-          <datalist id="editor-group-options"></datalist>
-          <p class="field__error" id="error-group" hidden></p>
-        </div>
-        <div class="form-grid">
-          <div class="field">
-            <label class="field__label" for="f-hostname">主機名稱或 IP</label>
-            <input class="input" id="f-hostname" name="hostname" required maxlength="255" placeholder="server.example.com" aria-describedby="error-hostname">
-            <p class="field__error" id="error-hostname" hidden></p>
-          </div>
-          <div class="field">
-            <label class="field__label" for="f-port">連接埠</label>
-            <input class="input" id="f-port" name="port" type="number" min="1" max="65535" aria-describedby="error-port">
-            <p class="field__error" id="error-port" hidden></p>
-          </div>
-        </div>
-        <div class="field" id="editor-identity-section" hidden>
-          <button class="btn btn--small" id="editor-identity-probe" type="button">探測主機身分</button>
-          <p class="field__hint">請透過其他可信管道核對指紋；探測不會自動保存信任。未保存或已修改的設定不會比對既有信任。</p>
-          <p class="field__hint" id="editor-identity-result" role="status" aria-live="polite" hidden></p>
-          <button class="btn btn--small" id="editor-identity-use" type="button" hidden>已核對，填入信任設定</button>
-        </div>
-        <div class="form-grid">
-          <div class="field">
-            <label class="field__label" for="f-username">帳號</label>
-            <input class="input" id="f-username" name="username" autocomplete="off">
-          </div>
-          <div class="field">
-            <label class="field__label" for="f-password">密碼</label>
-            <input class="input" id="f-password" name="password" type="password" autocomplete="new-password" aria-describedby="hint-password">
-            <p class="field__hint" id="hint-password" hidden></p>
-          </div>
-        </div>
-
-        <fieldset class="group" data-protocols="ssh">
-          <legend>SSH 驗證與信任</legend>
-          <div class="field">
-            <label class="field__label" for="f-private-key">私鑰（可選）</label>
-            <textarea class="input" id="f-private-key" name="private-key" rows="2" spellcheck="false" placeholder="OpenSSH 或 PEM 私鑰" aria-describedby="hint-private-key"></textarea>
-            <p class="field__hint" id="hint-private-key" hidden></p>
-          </div>
-          <div class="field">
-            <label class="field__label" for="f-passphrase">私鑰密語</label>
-            <input class="input" id="f-passphrase" name="passphrase" type="password" autocomplete="new-password">
-          </div>
-          <div class="field">
-            <label class="field__label" for="f-host-key">主機金鑰（known_hosts）</label>
-            <textarea class="input" id="f-host-key" name="host-key" rows="2" spellcheck="false" placeholder="例如：ssh-ed25519 AAAA…" aria-describedby="hint-host-key"></textarea>
-            <p class="field__hint" id="hint-host-key">每次連線都會驗證主機身分。首次連線若尚未設定金鑰，會先顯示指紋供你核對並信任；金鑰改變時會阻擋連線。</p>
-          </div>
-        </fieldset>
-
-        <fieldset class="group" data-protocols="telnet" hidden>
-          <legend>Telnet 自動登入</legend>
-          <div class="field">
-            <label class="field__label" for="f-login-success">登入成功提示</label>
-            <input class="input" id="f-login-success" name="login-success-regex" placeholder="例如：:~[$] " aria-describedby="hint-success">
-            <p class="field__hint" id="hint-success">看到符合這個正規表示式的文字，就視為登入成功。</p>
-          </div>
-          <div class="field">
-            <label class="field__label" for="f-login-failure">登入失敗提示</label>
-            <input class="input" id="f-login-failure" name="login-failure-regex" placeholder="例如：Login incorrect">
-          </div>
-        </fieldset>
-
-        <fieldset class="group" data-protocols="vnc" hidden>
-          <legend>VNC 與 macOS 螢幕共享</legend>
-          <p class="field__hint">連線 Mac：在 Mac 的「系統設定 &gt; 一般 &gt; 共享」開啟「螢幕共享」，這裡填寫 Mac 的使用者帳號與密碼（連接埠 5900）。若 Mac 只開放「VNC 檢視程式可使用密碼控制螢幕」，帳號留空，只填 VNC 密碼（最多 8 個字元有效）。VNC 的畫面與輸入不加密，請只在受信任的網路或 VPN／SSH 通道內使用。</p>
-        </fieldset>
-
-        <fieldset class="group" data-protocols="rdp" hidden>
-          <legend>RDP 驗證與憑證</legend>
-          <p class="field__hint">Windows 預設啟用網路層級驗證（NLA）：連線前就必須在上方填寫帳號與密碼，否則會驗證失敗。</p>
-          <div class="form-grid">
+        <div class="editor__columns">
+          <section class="editor__column" aria-labelledby="editor-connection-title">
+            <h3 id="editor-connection-title" class="editor__heading">連線</h3>
+            <fieldset class="field protocol-field">
+              <legend class="visually-hidden">協定</legend>
+              <div id="f-protocol" class="protocol-segments"></div>
+              <p class="field__error" id="error-protocol" hidden></p>
+            </fieldset>
             <div class="field">
-              <label class="field__label" for="f-domain">網域（可選）</label>
-              <input class="input" id="f-domain" name="domain" autocomplete="off" placeholder="例如：CORP">
+              <label class="field__label" for="f-name">連線名稱</label>
+              <input class="input" id="f-name" name="name" maxlength="120" placeholder="可留空" autocomplete="off" spellcheck="false" aria-describedby="name-preview error-name">
+              <p class="field__hint editor__line" id="name-preview" aria-live="polite" hidden></p>
+              <p class="field__error" id="error-name" hidden></p>
             </div>
-            <div class="field">
-              <label class="field__label" for="f-security">安全性</label>
-              <select class="input" id="f-security" name="security">
-                <option value="nla">僅 NLA（建議）</option>
-                <option value="any">自動（NLA 或 TLS，可能被降級）</option>
-                <option value="tls">僅 TLS（密碼以 TLS 傳送，須驗證憑證）</option>
-              </select>
+            <div class="editor__endpoint">
+              <div class="field">
+                <label class="field__label" for="f-hostname">主機名稱或 IP<span class="field__required" aria-hidden="true">＊</span></label>
+                <input class="input" id="f-hostname" name="hostname" required aria-required="true" maxlength="255" placeholder="server.example.com" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="error-hostname">
+                <p class="field__error" id="error-hostname" hidden></p>
+              </div>
+              <div class="field">
+                <label class="field__label" for="f-port">連接埠</label>
+                <input class="input" id="f-port" name="port" type="number" min="1" max="65535" autocomplete="off" aria-describedby="error-port">
+                <p class="field__error" id="error-port" hidden></p>
+              </div>
+              <button class="btn btn--small editor__probe" id="editor-identity-probe" type="button" aria-label="探測主機身分" aria-describedby="editor-identity-hint">探測</button>
             </div>
-          </div>
-          <div class="field">
-            <label class="field__label" for="f-cert">已信任的伺服器憑證指紋（SHA-256）</label>
-            <input class="input" id="f-cert" name="server-cert-sha256" spellcheck="false" autocomplete="off" placeholder="首次連線時會顯示指紋，確認後可一鍵信任" aria-describedby="hint-cert error-server-cert-sha256">
-            <p class="field__hint" id="hint-cert">只接受指紋相符的憑證（自簽憑證也可以）；憑證改變時會擋下連線。清空會改回驗證憑證簽發者。</p>
-            <p class="field__error" id="error-server-cert-sha256" hidden></p>
-          </div>
-          <label class="check">
-            <input id="f-ignore-cert" name="ignore-cert" type="checkbox">
-            <span>不驗證伺服器憑證（不建議）<br><span class="field__hint">任何憑證都會被接受，無法偵測中間人攻擊；未填指紋時只能搭配「僅 NLA」。建議改用上方的憑證指紋。</span></span>
-          </label>
-        </fieldset>
+            <div class="editor__identity" id="editor-identity-section" hidden>
+              <p class="field__hint" id="editor-identity-hint" title="探測不會自動保存信任。未保存或已修改的設定不會比對既有信任。">探測不傳送帳密；請透過其他可信管道核對指紋。<span class="visually-hidden">探測不會自動保存信任。未保存或已修改的設定不會比對既有信任。</span></p>
+              <p class="field__hint editor__fingerprint" id="editor-identity-result" role="status" aria-live="polite" hidden></p>
+              <button class="btn btn--small" id="editor-identity-use" type="button" hidden>已核對，填入信任設定</button>
+            </div>
+            <div class="editor__pair" id="editor-account" data-auth="true">
+              <div class="field">
+                <label class="field__label" for="f-username">帳號</label>
+                <input class="input" id="f-username" name="username" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true">
+              </div>
+              <div class="field" data-protocols="ssh">
+                <span class="field__label" id="auth-label">驗證方式</span>
+                <div class="protocol-segments" role="radiogroup" aria-labelledby="auth-label">
+                  <label class="protocol-segment"><input class="protocol-segment__input" type="radio" name="auth" value="password" aria-label="密碼驗證" checked><span class="protocol-segment__label">密碼</span></label>
+                  <label class="protocol-segment"><input class="protocol-segment__input" type="radio" name="auth" value="key" aria-label="私鑰驗證"><span class="protocol-segment__label">私鑰</span></label>
+                </div>
+              </div>
+              <div class="field editor__secret" id="password-field">
+                <label class="field__label" for="f-password">密碼</label>
+                <input class="input" id="f-password" name="password" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" aria-describedby="hint-password">
+                <p class="field__hint" id="hint-password" hidden></p>
+              </div>
+              <div class="editor__keys" id="key-fields" hidden>
+                <div class="field">
+                  <label class="field__label" for="f-private-key">私鑰（可選）</label>
+                  <textarea class="input" id="f-private-key" name="private-key" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="OpenSSH 或 PEM 私鑰" aria-describedby="hint-private-key"></textarea>
+                  <p class="field__hint" id="hint-private-key" hidden></p>
+                </div>
+                <div class="field">
+                  <label class="field__label" for="f-passphrase">私鑰密語</label>
+                  <input class="input" id="f-passphrase" name="passphrase" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true">
+                </div>
+              </div>
+              <p class="field__hint editor__full" id="hint-other-auth" hidden>另一種驗證方式已保存</p>
+            </div>
+            <div class="editor__pair" data-protocols="rdp" hidden>
+              <div class="field">
+                <label class="field__label" for="f-domain">網域（可選）</label>
+                <input class="input" id="f-domain" name="domain" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：CORP">
+              </div>
+              <div class="field">
+                <label class="field__label" for="f-security">安全性</label>
+                <select class="input" id="f-security" name="security">
+                  <option value="nla">僅 NLA（建議）</option>
+                  <option value="any">自動（NLA 或 TLS，可能被降級）</option>
+                  <option value="tls">僅 TLS（密碼以 TLS 傳送，須驗證憑證）</option>
+                </select>
+              </div>
+              <p class="field__hint editor__full">Windows 預設啟用 NLA：連線前就必須填寫帳號與密碼。</p>
+            </div>
+            <p class="field__hint" data-protocols="vnc" hidden>VNC 的畫面與輸入不加密，請只在受信任的網路或 VPN／SSH 通道內使用。</p>
+            <label id="clear-secrets-row" class="check" hidden>
+              <input id="f-clear-secrets" name="clear-secrets" type="checkbox">
+              <span>清除已保存的密碼與私鑰</span>
+            </label>
+          </section>
 
-        <div class="options__head">
-          <span id="options-summary" class="field__label">進階設定</span>
-          <button id="collapse-options" class="btn btn--quiet btn--small" type="button">全部收合</button>
+          <section class="editor__column editor__extra" id="editor-extra" data-open="false" aria-label="信任與進階">
+            <button id="editor-extra-toggle" class="btn editor__toggle" type="button" aria-expanded="false" aria-controls="editor-extra-body">信任與進階</button>
+            <h3 class="editor__heading editor__heading--extra">信任與進階</h3>
+            <div class="editor__extra-body" id="editor-extra-body">
+              <div class="field">
+                <label class="field__label" for="f-group">所屬群組（選填）</label>
+                <input class="input" id="f-group" name="group" list="editor-group-options" maxlength="116" autocomplete="off" spellcheck="false" placeholder="選擇既有群組或輸入新群組" aria-describedby="error-group">
+                <datalist id="editor-group-options"></datalist>
+                <p class="field__error" id="error-group" hidden></p>
+              </div>
+
+              <div class="field" data-protocols="ssh">
+                <label class="field__label" for="f-host-key">主機金鑰（known_hosts）</label>
+                <textarea class="input" id="f-host-key" name="host-key" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：ssh-ed25519 AAAA…" aria-describedby="hint-host-key"></textarea>
+                <p class="field__hint" id="hint-host-key">首次連線會顯示指紋供核對；金鑰改變時阻擋連線。</p>
+              </div>
+
+              <div class="stack" data-protocols="rdp" hidden>
+                <div class="field">
+                  <label class="field__label" for="f-cert">已信任的伺服器憑證指紋（SHA-256）</label>
+                  <input class="input" id="f-cert" name="server-cert-sha256" spellcheck="false" autocomplete="off" placeholder="首次連線時顯示，確認後可一鍵信任" aria-describedby="hint-cert error-server-cert-sha256">
+                  <p class="field__hint" id="hint-cert">只接受指紋相符的憑證（含自簽）；清空則改回驗證簽發者。</p>
+                  <p class="field__error" id="error-server-cert-sha256" hidden></p>
+                </div>
+                <label class="check">
+                  <input id="f-ignore-cert" name="ignore-cert" type="checkbox">
+                  <span>不驗證伺服器憑證（不建議）<br><span class="field__hint">任何憑證都會被接受，無法偵測中間人攻擊；未填指紋時只能搭配「僅 NLA」。</span></span>
+                </label>
+              </div>
+
+              <div class="stack" data-protocols="telnet" hidden>
+                <div class="field">
+                  <label class="field__label" for="f-login-success">登入成功提示</label>
+                  <input class="input" id="f-login-success" name="login-success-regex" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：:~[$] " aria-describedby="hint-success">
+                  <p class="field__hint" id="hint-success">看到符合這個正規表示式的文字，就視為登入成功。</p>
+                </div>
+                <div class="field">
+                  <label class="field__label" for="f-login-failure">登入失敗提示</label>
+                  <input class="input" id="f-login-failure" name="login-failure-regex" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：Login incorrect">
+                </div>
+              </div>
+
+              <div class="options__head">
+                <span id="options-summary" class="field__label">進階設定</span>
+                <button id="collapse-options" class="btn btn--quiet btn--small" type="button">全部收合</button>
+              </div>
+              <div class="editor__rows">
+                <details class="group group--details" data-protocols="vnc" hidden>
+                  <summary><span>VNC 與 macOS 螢幕共享</span></summary>
+                  <p class="field__hint">在 Mac 的「系統設定 &gt; 一般 &gt; 共享」開啟「螢幕共享」，這裡填寫 Mac 的使用者帳號與密碼（連接埠 5900）。若 Mac 只開放「VNC 檢視程式可使用密碼控制螢幕」，帳號留空，只填 VNC 密碼（最多 8 個字元有效）。</p>
+                </details>
+                <div id="protocol-options" class="options"></div>
+              </div>
+            </div>
+          </section>
         </div>
-        <div id="protocol-options" class="options"></div>
-
-        <label id="clear-secrets-row" class="check" hidden>
-          <input id="f-clear-secrets" name="clear-secrets" type="checkbox">
-          <span>清除已保存的密碼與私鑰</span>
-        </label>
-
-        <p id="editor-error" class="form-error" role="alert" hidden></p>
       </div>
+
+      <p id="editor-error" class="form-error editor__error" role="alert" hidden></p>
       <div class="dialog__footer">
-        <button id="duplicate-connection" class="btn" type="button" hidden>複製為新連線</button>
-        <button id="cancel-editor" class="btn" type="button">取消</button>
-        <button id="save-and-connect" class="btn" type="button">儲存並連線</button>
-        <button id="save-connection" class="btn btn--primary" type="submit">儲存連線</button>
+        <button id="duplicate-connection" class="btn editor__duplicate" type="button" hidden>複製為新連線</button>
+        <button id="cancel-editor" class="btn btn--quiet" type="button">取消</button>
+        <button id="save-connection" class="btn" type="submit">儲存</button>
+        <button id="save-and-connect" class="btn btn--primary" type="button">儲存並連線</button>
       </div>
     </form>
   </dialog>

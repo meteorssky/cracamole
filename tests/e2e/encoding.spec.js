@@ -55,7 +55,7 @@ test('encoding: editing a saved API alias keeps its encoding', async ({ page }) 
     await cardAction(page, name, `編輯 ${name}`);
     const form = page.locator('#connection-form');
     await expect(form.getByLabel('文字編碼', { exact: true })).toHaveValue(label);
-    await form.getByRole('button', { name: '儲存連線' }).click();
+    await form.getByRole('button', { name: '儲存', exact: true }).click();
     await expect(page.locator('#connection-editor')).not.toBeVisible();
     const reread = await page.request.get(`api/connections/${saved.id}`);
     expect((await reread.json()).params['character-encoding']).toBe(label);
@@ -80,7 +80,7 @@ test('encoding: editor offers terminal encodings and removes them for RDP', asyn
   await expect(encoding).toBeHidden();
   await form.getByLabel('連線名稱').fill('Unicode 中文 日本語 한국어 😀');
   await form.getByLabel('主機名稱或 IP').fill('example.invalid');
-  await form.getByRole('button', { name: '儲存連線' }).click();
+  await form.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(page.locator('#connection-editor')).not.toBeVisible();
   const saved = (await (await page.request.get('api/connections')).json())
     .find(connection => connection.name === 'Unicode 中文 日本語 한국어 😀');

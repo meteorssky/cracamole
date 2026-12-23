@@ -55,7 +55,7 @@ test('ssh: unknown host requires approval, then a changed or revoked key is bloc
   await cardAction(page, name, `編輯 ${name}`);
   const key = saved.params['host-key'];
   await page.getByLabel('主機金鑰（known_hosts）').fill(key + '\n@revoked * ' + key);
-  await page.getByRole('button', { name: '儲存連線' }).click();
+  await page.getByRole('button', { name: '儲存', exact: true }).click();
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).click();
   await expect(page.getByText('主機金鑰已變更或遭撤銷', { exact: true })).toBeVisible();
   await expect(trust).toBeHidden();
@@ -65,7 +65,7 @@ test('ssh: unknown host requires approval, then a changed or revoked key is bloc
     .trim().split(/\s+/).slice(0, 2).join(' ');
   expect(otherKey).toContain('ssh-rsa');
   await page.getByLabel('主機金鑰（known_hosts）').fill(otherKey);
-  await page.getByRole('button', { name: '儲存連線' }).click();
+  await page.getByRole('button', { name: '儲存', exact: true }).click();
   await page.getByRole('button', { name: '回到連線庫', exact: true }).click();
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).click();
   await expect(page.getByText('主機金鑰已變更或遭撤銷', { exact: true })).toBeVisible();
@@ -291,7 +291,7 @@ test('Java-free connection editing, credential redaction, restart persistence an
   await expect(form.getByLabel('密碼', { exact: true })).toHaveValue('');
   await expect(form.getByText('已設定密碼。留空會保留目前的密碼。')).toBeVisible();
   await form.getByLabel('連線名稱').fill(name + ' edited');
-  await form.getByRole('button', { name: '儲存連線' }).click();
+  await form.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(page.getByRole('button', { name: `連線 ${name} edited`, exact: true })).toBeVisible();
   compose(['restart', 'web']);
   await ready(request);

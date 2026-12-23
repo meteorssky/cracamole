@@ -3,7 +3,10 @@ import { state } from '../state.js';
 import { $ } from '../util/dom.js';
 import { openDialog } from '../ui/dialog.js';
 import { initEditorIdentity, refreshEditorIdentity } from './editor-identity.js';
-import { defaultPort, protocolArgs, quickAddress } from '../util/protocols.js';
+import {
+  allProtocols, defaultAuth, defaultPort, effectiveName, otherAuthSaved, planAddress,
+  portForProtocol, protocolArgs, quickAddress, readEditorMemory, rememberEditor, rememberedUser,
+} from '../util/protocols.js';
 import {
   collapseAllOptions,
   fillOptions,
@@ -42,6 +45,13 @@ let cloneSource = null;
 let connectAfterSave = false;
 let appliedProtocol = null;
 let onSaved = async () => {};
+let saving = false;
+let memory = readEditorMemory();
+// Whether the port / user name in the form were typed by the user (or come from a saved
+// connection) rather than filled in automatically.
+let portTyped = false;
+let userTyped = false;
+let configuredSecrets = [];
 
 const form = () => $('connection-form');
 
@@ -54,8 +64,38 @@ function splitGroup(name) {
 
 function fullName(f) {
   const group = f.elements.group.value.trim();
-  const name = f.elements.name.value.trim();
+  const name = effectiveName(f.elements.name.value, f.elements.hostname.value, group);
   return group ? `${group} / ${name}` : name;
+}
+
+function updateNamePreview() {
+  const f = form();
+  const name = effectiveName('', f.elements.hostname.value, f.elements.group.value.trim());
+  const preview = $('name-preview');
+  preview.textContent = name ? '將使用：' + name : '';
+  preview.hidden = Boolean(f.elements.name.value.trim()) || !name;
+}
+
+/** Narrow layouts fold the trust and advanced column; wide ones always show it (CSS). */
+function setExtraOpen(open) {
+  $('editor-extra').setAttribute('data-open', String(open));
+  $('editor-extra-toggle').setAttribute('aria-expanded', String(open));
+}
+
+function applyAuth() {
+  const f = form();
+  const ssh = f.elements.protocol.value === 'ssh';
+  const auth = ssh && f.elements.auth.value === 'key' ? 'key' : 'password';
+  $('editor-account').setAttribute('data-auth', String(ssh));
+  $('password-field').hidden = auth === 'key';
+  $('key-fields').hidden = auth !== 'key';
+  $('hint-other-auth').hidden = !(ssh && otherAuthSaved(configuredSecrets, auth));
+}
+
+function fillDefaultPort() {
+  const f = form();
+  const protocol = f.elements.protocol.value;
+  f.elements.port.value = portForProtocol(f.elements.port.value, portTyped, defaultPort(protocol));
 }
 
 function updateGroupSuggestions() {
@@ -81,12 +121,15 @@ function applyProtocol() {
     for (const key of SECRET_FIELDS) f.elements[key].value = '';
     f.elements['clear-secrets'].checked = false;
     fillSecretHints(editing?.protocol === protocol ? editing : null);
+    if (!userTyped) f.elements.username.value = rememberedUser(memory, protocol);
   }
   appliedProtocol = protocol;
   for (const group of f.querySelectorAll('[data-protocols]')) {
     group.hidden = !group.dataset.protocols.split(' ').includes(protocol);
   }
   $('f-port').placeholder = defaultPort(protocol);
+  fillDefaultPort();
+  applyAuth();
   updateOptionSummaries(f, protocol);
 }
 
@@ -115,6 +158,7 @@ function showError(field, message) {
     : form().elements[field];
   if (!input) return;
   input.setAttribute('aria-invalid', 'true');
+  if (input.closest?.('#editor-extra-body')) setExtraOpen(true);
   input.closest('details')?.setAttribute('open', ''); // never leave an error inside a collapsed section
   input.focus();
 }
@@ -126,9 +170,11 @@ function validate(f) {
   if (group.includes('/') || /[\u0000-\u001f\u007f]/u.test(group)) {
     return ['group', '群組名稱不可包含斜線或控制字元。'];
   }
-  if (!name) return ['name', '請輸入 1 到 120 個字元的連線名稱。'];
-  if (Array.from(fullName(f)).length > 120) return ['name', '連線名稱加上群組不可超過 120 個字元。'];
   if (!f.elements.hostname.value.trim()) return ['hostname', '請填寫主機名稱或 IP（最長 255 字元）。'];
+  if (!effectiveName(name, f.elements.hostname.value, group)) {
+    return ['name', '請輸入 1 到 120 個字元的連線名稱。'];
+  }
+  if (Array.from(fullName(f)).length > 120) return ['name', '連線名稱加上群組不可超過 120 個字元。'];
   const port = f.elements.port.value.trim();
   if (port && !(/^[0-9]+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535)) {
     return ['port', '連接埠須為 1 到 65535 的數字，或留空使用預設值。'];
@@ -139,6 +185,10 @@ function validate(f) {
 function buildParams(f, protocol) {
   const params = { ...(editing?.params || cloneSource?.params || {}) };
   for (const key of ['hostname', 'port', 'username']) params[key] = f.elements[key].value.trim();
+  // A saved connection without a port shows the default; keep it unset so the server still sees
+  // the same destination and retains the saved secrets.
+  const source = editing || cloneSource;
+  if (source && !source.params?.port && !portTyped) params.port = '';
   for (const key of SECRET_FIELDS) {
     const value = f.elements[key].value;
     if (value || f.elements['clear-secrets'].checked) params[key] = value;
@@ -177,12 +227,14 @@ function fillSecretHints(connection) {
   keyHint.textContent = configured.includes('private-key') ? '已設定私鑰。留空會保留目前的私鑰；若變更主機或連接埠，須重新輸入。' : '';
   keyHint.hidden = !configured.includes('private-key');
   $('clear-secrets-row').hidden = configured.length === 0;
+  configuredSecrets = configured;
 }
 
 export function openEditor(connection = null, protocol = null) {
   cloneSource = null;
   editing = connection;
   appliedProtocol = null;
+  memory = readEditorMemory();
   const f = form();
   f.reset();
   updateGroupSuggestions();
@@ -194,39 +246,57 @@ export function openEditor(connection = null, protocol = null) {
     f.elements.name.value = parts.name;
     f.elements.group.value = parts.group;
     f.elements.protocol.value = connection.protocol;
-  } else if (protocol) {
-    f.elements.protocol.value = protocol;
+  } else {
+    // An unknown remembered protocol would leave no radio checked.
+    const wanted = protocol || memory.protocol;
+    if (protocol || allProtocols().some(p => p.name === wanted)) f.elements.protocol.value = wanted;
   }
   const params = connection?.params || {};
   for (const name of ['hostname', 'port', 'username', 'host-key', 'login-success-regex', 'login-failure-regex', 'domain', 'server-cert-sha256']) {
     f.elements[name].value = params[name] || '';
   }
+  if (!connection) f.elements.username.value = rememberedUser(memory, f.elements.protocol.value);
+  portTyped = Boolean(params.port) && params.port !== defaultPort(f.elements.protocol.value);
+  userTyped = Boolean(connection);
   fillOptions(f, params, Boolean(connection));
   f.elements.security.value = params.security || 'nla';
   f.elements['ignore-cert'].checked = params['ignore-cert'] === 'true';
   fillSecretHints(connection);
+  f.elements.auth.value = defaultAuth(
+    connection ? connection.configured_secrets || [] : null, memory.auth);
   applyProtocol();
+  updateNamePreview();
+  setExtraOpen(Boolean(params['host-key'] || params['server-cert-sha256']));
   refreshEditorIdentity();
-  openDialog($('connection-editor'), f.elements.name);
+  openDialog($('connection-editor'),
+    f.elements.hostname.value ? f.elements.name : f.elements.hostname);
 }
 
 export function openQuickEditor(target) {
   openEditor(null, target.protocol);
   const f = form();
   f.elements.hostname.value = target.hostname;
-  f.elements.port.value = target.port;
-  f.elements.username.value = target.username;
+  if (target.port) {
+    f.elements.port.value = target.port;
+    portTyped = true;
+  }
+  if (target.username) {
+    f.elements.username.value = target.username;
+    userTyped = true;
+  }
   f.elements.domain.value = target.domain || '';
   f.elements.name.value = (target.username ? target.username + '@' : '')
     .concat(target.hostname).slice(0, 120);
+  updateNamePreview();
+  refreshEditorIdentity();
   f.elements.password.focus();
 }
 
 export function openGroupEditor(group) {
   openEditor();
-  const name = form().elements.name;
   form().elements.group.value = group;
-  name.focus();
+  updateNamePreview();
+  form().elements.hostname.focus();
 }
 
 function duplicateName(name) {
@@ -249,6 +319,9 @@ export function duplicateConnection(connection) {
   $('duplicate-connection').hidden = true;
   form().elements.name.value = splitGroup(duplicateName(connection.name)).name;
   fillSecretHints(null);
+  form().elements.auth.value = defaultAuth(connection.configured_secrets || []);
+  applyAuth();
+  updateNamePreview();
   form().elements.hostname.focus();
   form().elements.hostname.select();
 }
@@ -262,11 +335,37 @@ export function openImportedEditor(connection) {
   $('editor-title').textContent = '檢查並新增匯入連線';
   $('duplicate-connection').hidden = true;
   fillSecretHints(null);
+  applyAuth();
+}
+
+// Split `user@host:port` and friends into their fields. Returns false when there is nothing to split.
+function splitAddress(text) {
+  const f = form();
+  const plan = planAddress(quickAddress(text, f.elements.protocol.value), { userTyped, memory });
+  if (!plan) return false;
+  if (plan.protocol) {
+    f.elements.protocol.value = plan.protocol;
+    applyProtocol();
+  }
+  f.elements.hostname.value = plan.hostname;
+  if (plan.username !== null) {
+    f.elements.username.value = plan.username;
+    if (plan.username) userTyped = true;
+  }
+  if (plan.domain !== null) f.elements.domain.value = plan.domain;
+  if (plan.port !== null) {
+    portTyped = plan.port !== '';
+    f.elements.port.value = plan.port;
+    fillDefaultPort();
+  }
+  clearErrors();
+  f.elements.hostname.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
 }
 
 export function initEditor({ saved }) {
   onSaved = saved;
-  initEditorIdentity(() => editing);
+  initEditorIdentity(() => editing, () => setExtraOpen(true));
   const optionsBox = $('protocol-options');
   renderOptions(optionsBox);
   const dialog = $('connection-editor');
@@ -285,11 +384,31 @@ export function initEditor({ saved }) {
     dialog.addEventListener('close', () => duplicateConnection(source), { once: true });
     dialog.close();
   });
-  $('save-and-connect').addEventListener('click', () => {
+  const saveAndConnect = () => {
     connectAfterSave = true;
     form().requestSubmit();
+  };
+  $('save-and-connect').addEventListener('click', saveAndConnect);
+  $('editor-extra-toggle').addEventListener('click', () => {
+    setExtraOpen($('editor-extra').getAttribute('data-open') !== 'true');
+  });
+  form().addEventListener('input', event => {
+    const { name, value } = event.target;
+    if (name === 'port') portTyped = value !== '';
+    if (name === 'username') userTyped = true;
+    updateNamePreview();
+  });
+  form().elements.port.addEventListener('change', fillDefaultPort);
+  form().elements.hostname.addEventListener('change', event => splitAddress(event.target.value));
+  form().elements.hostname.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    splitAddress(event.target.value);
+    saveAndConnect();
   });
   dialog.addEventListener('close', () => {
+    // The event is queued: when the editor was reopened meanwhile, keep the new contents.
+    if (dialog.open) return;
     editing = null;
     cloneSource = null;
     connectAfterSave = false;
@@ -298,6 +417,7 @@ export function initEditor({ saved }) {
   });
   form().addEventListener('change', event => {
     if (event.target.name === 'protocol') applyProtocol();
+    if (event.target.name === 'auth') applyAuth();
   });
   form().elements.hostname.addEventListener('paste', event => {
     const text = event.clipboardData?.getData('text/plain') || '';
@@ -306,34 +426,15 @@ export function initEditor({ saved }) {
       showError('hostname', '連線位址不可包含密碼，請在密碼欄位輸入。');
       return;
     }
-    const address = quickAddress(text, form().elements.protocol.value);
-    if (!address?.explicit) return;
-    event.preventDefault();
-    const f = form();
-    if (address.protocolExplicit) {
-      f.elements.protocol.value = address.protocol;
-      applyProtocol();
-    }
-    f.elements.hostname.value = address.hostname;
-    if (address.protocolExplicit || address.username) f.elements.username.value = address.username;
-    if (address.protocolExplicit || address.port) f.elements.port.value = address.port;
-    if (address.protocolExplicit || (address.protocol === 'rdp' && address.username)) {
-      f.elements.domain.value = address.domain;
-    }
-    clearErrors();
-    f.elements.hostname.dispatchEvent(new Event('input', { bubbles: true }));
+    if (splitAddress(text)) event.preventDefault();
   });
   form().addEventListener('submit', async event => {
     event.preventDefault();
     const f = event.target;
     const shouldConnect = connectAfterSave;
     connectAfterSave = false;
+    if (saving) return;
     clearErrors();
-    if (!editing && !f.elements.name.value.trim() && f.elements.hostname.value.trim()) {
-      const user = f.elements.username.value.trim();
-      f.elements.name.value = Array.from((user ? user + '@' : '') + f.elements.hostname.value.trim())
-        .slice(0, 120).join('');
-    }
     const problem = validate(f);
     if (problem) {
       showError(...problem);
@@ -342,6 +443,7 @@ export function initEditor({ saved }) {
     const protocol = f.elements.protocol.value;
     const button = $('save-connection');
     const connectBtn = $('save-and-connect');
+    saving = true;
     button.disabled = true;
     connectBtn.disabled = true;
     button.setAttribute('aria-busy', 'true');
@@ -353,12 +455,14 @@ export function initEditor({ saved }) {
         method: editing ? 'PUT' : 'POST',
         body,
       });
+      rememberEditor({ protocol, username: params.username || '', auth: f.elements.auth.value });
       dialog.close();
       await onSaved(savedConn, { connect: shouldConnect });
     } catch (failure) {
       if (failure instanceof ApiError) showError(failure.field, failure.message);
       else showError(null, '儲存失敗，請再試一次。');
     } finally {
+      saving = false;
       button.disabled = false;
       connectBtn.disabled = false;
       button.removeAttribute('aria-busy');

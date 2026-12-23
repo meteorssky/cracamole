@@ -148,7 +148,7 @@ async function addConnection(page, name, protocol, host = 'backend', port = '', 
     await form.getByLabel('登入成功提示').fill(':~[$] ');
     await form.getByLabel('登入失敗提示').fill('Login incorrect');
   }
-  await form.getByRole('button', { name: '儲存連線' }).click();
+  await form.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(page.locator('#connection-editor')).not.toBeVisible();
   await expect(page.getByRole('button', { name: `連線 ${name}`, exact: true })).toBeVisible();
 }
