@@ -9,6 +9,122 @@
   gap: var(--space-1);
 }
 
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.segmented > .btn {
+  padding-inline: var(--space-1);
+  border-radius: 0;
+  white-space: nowrap;
+}
+
+.segmented > .btn + .btn {
+  margin-inline-start: -1px;
+}
+
+.segmented > .btn:first-child {
+  border-start-start-radius: var(--radius-md);
+  border-end-start-radius: var(--radius-md);
+}
+
+.segmented > .btn:last-child {
+  border-start-end-radius: var(--radius-md);
+  border-end-end-radius: var(--radius-md);
+}
+
+.segmented > .btn:focus-visible {
+  position: relative;
+}
+
+.list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.list-head__count {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* two classes so these win over .btn--icon */
+.list-head .list-head__toggle {
+  inline-size: 2rem;
+  min-block-size: 2rem;
+  padding: 0;
+}
+
+.list-head__toggle[data-collapsed="true"] > .list-head__collapse,
+.list-head__toggle:not([data-collapsed="true"]) > .list-head__expand {
+  display: none;
+}
+
+.open-list {
+  display: grid;
+  gap: var(--space-1);
+}
+
+/* same look as .conn-group__title */
+.open-list__title {
+  margin: 0;
+  padding-block: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.open-list__items {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.open-list__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  inline-size: 100%;
+  min-block-size: 2.25rem;
+  padding: 0 var(--space-2);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.open-list__item[data-active="true"] {
+  border-color: var(--accent-hover);
+  box-shadow: 0 0 0 1px var(--accent-hover);
+}
+
+.open-list__name {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .list-head .list-head__toggle {
+    inline-size: var(--tap);
+    min-block-size: var(--tap);
+  }
+
+  .open-list__item {
+    min-block-size: var(--tap);
+  }
+}
+
 .conn-group-container {
   position: relative;
   display: grid;
@@ -64,9 +180,11 @@
 .card {
   position: relative;
   display: grid;
-  gap: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  column-gap: var(--space-1);
   min-block-size: var(--tap);
-  padding: 0 var(--space-2);
+  padding-inline: var(--space-2) 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -89,13 +207,21 @@
   line-height: 1.2;
 }
 
+.card__title > .badge {
+  flex: none;
+  padding-inline: var(--space-1);
+  line-height: 1.2;
+}
+
 .card__status {
+  position: relative;
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--space-1);
   margin-inline-start: auto;
-  font-size: var(--text-sm);
   color: var(--text-muted);
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 
@@ -132,6 +258,7 @@
 }
 
 .card__meta {
+  grid-column: 1;
   display: flex;
   gap: var(--space-1);
   min-inline-size: 0;
@@ -148,48 +275,47 @@
 }
 
 .card__policy {
+  position: relative;
+  display: inline-flex;
   flex: none;
+  align-items: center;
 }
 
-.card__actions {
-  position: absolute;
-  inset-block-start: 100%;
-  inset-inline-end: 0;
+.card__policy[data-kind="warning"] {
+  color: var(--text-warning);
+}
+
+/* above the card-wide click target */
+.card__more {
+  position: relative;
   z-index: 1;
-  display: flex;
-  gap: var(--space-1);
-  align-items: center;
-  justify-content: flex-end;
-  padding-inline: var(--space-1);
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: stretch;
+  inline-size: 2rem;
+  padding: 0;
+}
+
+@media (pointer: coarse) {
+  .card__more {
+    inline-size: var(--tap);
+  }
+}
+
+.card-menu {
+  position: fixed;
+  z-index: 30;
+  display: grid;
+  min-inline-size: 10rem;
+  padding: var(--space-1);
   background: var(--surface-raised);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-2);
-  opacity: 0;
-  pointer-events: none;
 }
 
-.card:hover,
-.card:focus-within {
-  z-index: 6;
-}
-
-.card:hover .card__actions,
-.card:focus-within .card__actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-@media (hover: none), (pointer: coarse) {
-  .card__actions {
-    position: relative;
-    inset-block-start: auto;
-    opacity: 1;
-    pointer-events: auto;
-    background: transparent;
-    border: 0;
-    box-shadow: none;
-  }
+.card-menu > .card-menu__item {
+  justify-content: flex-start;
 }
 
 .badge[data-protocol="ssh"] {

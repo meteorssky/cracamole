@@ -1,6 +1,6 @@
 // 專用 loopback Rust RDP fixture；不使用使用者的剪貼簿或既有工作階段。
 const { test, expect } = require('@playwright/test');
-const { login, ready, selectProtocol } = require('./helpers');
+const { login, ready, selectProtocol, cardAction } = require('./helpers');
 
 test.skip(!process.env.CRACAMOLE_LOCAL_RDP_PORT || !process.env.CRACAMOLE_LOCAL_RDP_FINGERPRINT,
   '需由外層測試啟動專用本機 RDP fixture');
@@ -24,7 +24,7 @@ test('local RDP editor probes and explicitly pins the fixture certificate', asyn
   await editor.getByRole('button', { name: '儲存連線', exact: true }).click();
   await expect(editor).toBeHidden();
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-  await page.getByRole('button', { name: `編輯 ${name}` }).click();
+  await cardAction(page, name, `編輯 ${name}`);
   editor = page.getByRole('dialog', { name: '編輯連線' });
   await editor.getByRole('button', { name: '探測主機身分' }).click();
   await expect(editor.getByRole('status')).toContainText('與已保存的信任相符');

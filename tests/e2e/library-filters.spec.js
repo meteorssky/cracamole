@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { ready, login } = require('./helpers');
+const { ready, login, cardAction } = require('./helpers');
 
 test('filters and group folding work with search and keyboard', async ({ page, request }, info) => {
   await ready(request);
@@ -20,30 +20,31 @@ test('filters and group folding work with search and keyboard', async ({ page, r
   await expect(ssh).toHaveText('SSH');
   await expect(rdp).toHaveText('RDP');
   await ssh.focus();
-  await page.getByRole('button', { name: `釘選 ${names[0]}` }).click();
+  await cardAction(page, names[0], `釘選 ${names[0]}`);
   await expect(ssh).toHaveText(names[0]);
-  await filters.getByRole('button', { name: 'RDP', exact: true }).focus();
-  await page.keyboard.press('Enter');
-  await expect(filters.getByRole('button', { name: 'RDP', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const search = page.getByRole('searchbox', { name: '搜尋連線' });
+  await search.fill('rdp');
   await expect(rdp).toBeVisible();
   await expect(ssh).toHaveCount(0);
-  await filters.getByRole('button', { name: '★ 釘選' }).click();
-  await expect(ssh).toBeVisible();
+  await search.fill('');
+  const recent = filters.getByRole('button', { name: '最近', exact: true });
+  await recent.focus();
+  await page.keyboard.press('Enter');
+  await expect(recent).toHaveAttribute('aria-pressed', 'true');
   await expect(rdp).toHaveCount(0);
   await filters.getByRole('button', { name: '全部', exact: true }).click();
-  await filters.getByRole('button', { name: '全部折疊' }).click();
+  await page.getByRole('button', { name: '全部折疊' }).click();
   await expect(ssh).toBeHidden();
   await expect(rdp).toBeHidden();
   await page.reload();
   await expect(ssh).toBeHidden();
-  await expect(filters.getByRole('button', { name: '全部展開' })).toBeVisible();
-  const search = page.getByRole('searchbox', { name: '搜尋連線' });
+  await expect(page.getByRole('button', { name: '全部展開' })).toBeVisible();
   await search.fill(names[1]);
   await expect(rdp).toBeVisible();
-  await expect(filters.getByRole('button', { name: '全部展開' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '全部展開' })).toBeDisabled();
   await search.fill('');
   await expect(rdp).toBeHidden();
-  await filters.getByRole('button', { name: '全部展開' }).click();
+  await page.getByRole('button', { name: '全部展開' }).click();
   await expect(ssh).toBeVisible();
   await expect(rdp).toBeVisible();
 });
@@ -68,7 +69,7 @@ test('quick connect requires an unambiguous visible saved connection', async ({ 
   page.on('websocket', () => { sockets += 1; });
   const search = page.getByRole('searchbox', { name: '搜尋連線' });
   const filters = page.getByRole('group', { name: '篩選連線' });
-  await filters.getByRole('button', { name: '全部折疊' }).click();
+  await page.getByRole('button', { name: '全部折疊' }).click();
   await search.press('Enter');
   expect(sockets).toBe(0);
   await search.fill(`ssh://alice@${hosts[0]}:22`);
@@ -77,7 +78,7 @@ test('quick connect requires an unambiguous visible saved connection', async ({ 
   await expect(page.getByRole('button', { name: `連線 ${names[1]}`, exact: true })).toBeVisible();
   await search.press('Enter');
   expect(sockets).toBe(0);
-  await filters.getByRole('button', { name: 'RDP', exact: true }).click();
+  await filters.getByRole('button', { name: '最近', exact: true }).click();
   await search.fill(`ssh://alice@${hosts[1]}:22`);
   await expect(page.getByRole('status').filter({ hasText: '符合的連線已被篩選' })).toBeVisible();
   await search.press('Enter');
@@ -94,31 +95,34 @@ test('folding a filtered view preserves groups outside that view', async ({ page
   const prefix = `群組範圍 ${info.project.name} ${Date.now()}`;
   const sshName = `${prefix} SSH / 主機`;
   const rdpName = `${prefix} RDP / 主機`;
+  const ids = [];
   for (const [name, protocol] of [[sshName, 'ssh'], [rdpName, 'rdp']]) {
     const response = await page.request.post('api/connections', {
       headers: { Origin: new URL(page.url()).origin },
       data: { name, protocol, params: { hostname: '127.0.0.1' } },
     });
     expect(response.status()).toBe(201);
+    ids.push((await response.json()).id);
   }
-  await page.evaluate(() => {
+  await page.evaluate(id => {
+    localStorage.setItem('cracamole-recent', JSON.stringify([id]));
     localStorage.removeItem('cracamole-collapsed-groups');
     localStorage.removeItem('cracamole-collapsed-groups-v2');
-  });
+  }, ids[0]);
   await page.reload();
   const filters = page.getByRole('group', { name: '篩選連線' });
   const ssh = page.getByRole('button', { name: `連線 ${sshName}`, exact: true });
   const rdp = page.getByRole('button', { name: `連線 ${rdpName}`, exact: true });
-  await filters.getByRole('button', { name: 'SSH', exact: true }).click();
-  await filters.getByRole('button', { name: '全部折疊' }).click();
+  const recent = filters.getByRole('button', { name: '最近', exact: true });
+  await recent.click();
+  await page.getByRole('button', { name: '全部折疊' }).click();
   await expect(ssh).toBeHidden();
-  await filters.getByRole('button', { name: 'RDP', exact: true }).click();
-  await expect(rdp).toBeVisible();
-  await expect(filters.getByRole('button', { name: '全部折疊' })).toBeEnabled();
   await filters.getByRole('button', { name: '全部', exact: true }).click();
   await expect(ssh).toBeHidden();
   await expect(rdp).toBeVisible();
+  await expect(page.getByRole('button', { name: '全部折疊' })).toBeEnabled();
 });
+
 test('RDP quick connection distinguishes accounts in different domains', async ({ page, request }, info) => {
   await ready(request);
   await login(page, { fresh: true });
@@ -164,8 +168,12 @@ test('arrow keys navigate search results from search and card actions', async ({
   await search.press('ArrowDown');
   await expect(buttons.nth(0)).toBeFocused();
   const firstCard = buttons.nth(0).locator('xpath=ancestor::article');
-  await firstCard.locator('button[data-action="pin"]').focus();
+  await firstCard.locator('button[data-action="menu"]').focus();
   await page.keyboard.press('ArrowDown');
+  await expect(buttons.nth(1)).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(buttons.nth(0)).toBeFocused();
+  await page.keyboard.press('End');
   await expect(buttons.nth(1)).toBeFocused();
 });
 
@@ -179,7 +187,7 @@ test('empty search can reset both query and filter', async ({ page, request }) =
   expect(response.status()).toBe(201);
   await page.reload();
   const filters = page.getByRole('group', { name: '篩選連線' });
-  await filters.getByRole('button', { name: 'RDP', exact: true }).click();
+  await filters.getByRole('button', { name: '最近', exact: true }).click();
   const search = page.getByRole('searchbox', { name: '搜尋連線' });
   await search.fill('沒有符合的唯一搜尋 ' + Date.now());
   await expect(page.getByText('沒有符合搜尋的連線。')).toBeVisible();
@@ -203,7 +211,7 @@ test('group header and actions remain available while scrolling its hosts', asyn
   }
   await page.reload();
   await page.getByRole('searchbox', { name: '搜尋連線' }).fill(group);
-  const drawer = page.locator('#library');
+  const drawer = page.locator('#library-scroll');
   const summary = page.getByText(group + '（18）', { exact: true });
   const add = page.getByRole('button', { name: '新增至群組 ' + group });
   await drawer.evaluate((element, groupName) => {
@@ -235,6 +243,6 @@ test('card actions remain clickable beside the next group header', async ({ page
   }
   await page.reload();
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-  await page.getByRole('button', { name: `編輯 ${name}`, exact: true }).click({ timeout: 5000 });
+  await cardAction(page, name, `編輯 ${name}`);
   await expect(page.getByRole('dialog', { name: '編輯連線' })).toBeVisible();
 });

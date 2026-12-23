@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
-const { ready, login } = require('./helpers');
+const { ready, login, cardAction } = require('./helpers');
 
 test('portable settings can be reviewed and saved without clipboard access', async ({ page, request }) => {
   await ready(request);
@@ -23,11 +23,12 @@ test('portable settings can be reviewed and saved without clipboard access', asy
   }
   await page.reload();
   await page.getByRole('button', { name: '連線 ' + names[0], exact: true }).focus();
-  await page.getByRole('button', { name: '匯出 ' + names[0] + ' 的設定', exact: true }).click();
+  await cardAction(page, names[0], '匯出 ' + names[0] + ' 的設定');
   const single = page.locator('#portable-dialog');
   await expect(single.locator('#portable-results input:checked')).toHaveCount(1);
   await expect(single.locator('#portable-results input:checked').locator('..')).toContainText(names[0]);
   await single.getByRole('button', { name: '關閉' }).click();
+  await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯出設定' }).click();
   const dialog = page.locator('#portable-dialog');
   const accessibility = await new AxeBuilder({ page }).include('#portable-dialog')
@@ -68,6 +69,7 @@ test('portable settings can be reviewed and saved without clipboard access', asy
   await dialog.getByRole('button', { name: '複製到剪貼簿' }).click();
   await expect(dialog.getByRole('status')).toContainText('已複製');
   await dialog.getByRole('button', { name: '關閉' }).click();
+  await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯入設定' }).click();
   await dialog.getByRole('button', { name: '從剪貼簿貼上' }).click();
   await expect(dialog.getByLabel('交換資料')).toHaveValue(content);
@@ -81,6 +83,7 @@ test('portable settings can be reviewed and saved without clipboard access', asy
   await expect(editor.locator('[name="password"]')).toHaveValue('');
   await editor.getByRole('button', { name: '儲存連線', exact: true }).click();
   await expect(editor).toBeHidden();
+  await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯入設定' }).click();
   await expect(dialog.getByRole('button', { name: '檢查並新增 ' + names[1] })).toBeVisible();
   await dialog.getByRole('button', { name: '關閉' }).click();
@@ -91,6 +94,7 @@ test('portable settings can be reviewed and saved without clipboard access', asy
 test('stale preview is discarded and logout clears exchange data', async ({ page, request }) => {
   await ready(request);
   await login(page, { fresh: true });
+  await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯入設定' }).click();
   const dialog = page.locator('#portable-dialog');
   const field = dialog.getByLabel('交換資料');
@@ -117,6 +121,7 @@ test('stale preview is discarded and logout clears exchange data', async ({ page
   await dialog.getByRole('button', { name: '關閉' }).click();
   await page.getByRole('button', { name: '登出', exact: true }).click();
   await login(page);
+  await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯入設定' }).click();
   await expect(field).toHaveValue('');
 });
@@ -127,6 +132,7 @@ test('clipboard denial offers manual paste', async ({ page, request }) => {
     readText: async () => { throw new Error('denied'); },
   }, configurable: true }));
   await login(page);
+  await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯入設定' }).click();
   const dialog = page.locator('#portable-dialog');
   await dialog.getByRole('button', { name: '從剪貼簿貼上' }).click();
@@ -137,6 +143,7 @@ test('clipboard denial offers manual paste', async ({ page, request }) => {
 test('pasting again invalidates the previous reviewed import', async ({ page, request }) => {
   await ready(request);
   await login(page, { fresh: true });
+  await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯入設定' }).click();
   const dialog = page.locator('#portable-dialog');
   const field = dialog.getByLabel('交換資料');
@@ -166,6 +173,7 @@ test('export search and paging retain selections and replace them only on reques
       protocol: 'ssh', params: { hostname: `host-${index}.example`, username: 'tester' },
     })));
   });
+  await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯出設定' }).click();
   const dialog = page.locator('#portable-dialog');
   await expect(dialog.locator('#portable-page-count')).toHaveText('第 1 / 2 頁（符合 103 筆）');
@@ -190,6 +198,7 @@ test('bulk import requires confirmation and creates all reviewed connections', a
   const names = [`匯入甲 ${tag}`, `匯入乙 ${tag}`];
   const content = JSON.stringify({ format: 'cracamole-connections', version: 1,
     connections: names.map((name, index) => ({ name, protocol: 'ssh', params: { hostname: `host${index}.example` } })) });
+  await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯入設定' }).click();
   const dialog = page.locator('#portable-dialog');
   await dialog.getByLabel('交換資料').fill(content);
