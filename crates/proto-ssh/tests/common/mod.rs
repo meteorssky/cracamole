@@ -9,8 +9,55 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// How the server treats the system information channel.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum Monitor {
+    #[default]
+    Linux,
+    RefuseOpen,
+    /// Approve the second channel only after this long.
+    LateOpen(Duration),
+    RefuseExec,
+    Silent,
+    Huge,
+    NotLinux,
+    /// `df` never returns: an `all` request stops after the `df` marker.
+    DfHangs,
+}
+
+/// One reply of the remote script. `hung` stops it inside `df`, before the end marker.
+fn sample(n: usize, with_df: bool, hung: bool) -> String {
+    let m = "@@cracamole:";
+    let busy = 100 + n * 100;
+    let rx = 1000 + n * 5000;
+    let mut s = format!(
+        "\n{m}begin\n\n{m}hostname\nfixture\n\n{m}kernel\n6.1.0\n\n{m}arch\nx86_64\n\
+         \n{m}os\nPRETTY_NAME=\"Test Linux\"\n\n{m}uptime\n42.0 1.0\n\n{m}loadavg\n0.1 0.2 0.3 1/2 3\n\
+         \n{m}stat\ncpu {busy} 0 0 {busy} 0 0 0 0\ncpu0 {busy} 0 0 {busy} 0 0 0 0\n\
+         \n{m}meminfo\nMemTotal: 1000 kB\nMemAvailable: 500 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n\
+         \n{m}net\n eth0: {rx} 0 0 0 0 0 0 0 {rx} 0 0 0 0 0 0 0\n\n{m}df\n"
+    );
+    if with_df && !hung {
+        s.push_str(
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/a 10 5 5 50% /\n\n",
+        );
+    }
+    if !hung {
+        s.push_str(&format!("\n{m}end\n"));
+    }
+    s
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct Recorded {
+    /// Session channels the client asked for.
+    pub channels_requested: usize,
+    /// Commands that started a system information channel.
+    pub monitor_execs: Vec<String>,
+    /// Request lines received on those channels.
+    pub monitor_requests: Vec<String>,
+    /// Extra channels the client has closed.
+    pub channels_closed: usize,
     pub auth_methods_tried: Vec<String>,
     pub auth_user: Option<String>,
     pub pty: Option<(String, u32, u32)>,
@@ -36,6 +83,7 @@ pub struct Behaviour {
     /// Which auth methods to advertise.
     pub methods: Vec<MethodKind>,
     pub allow_none: bool,
+    pub monitor: Monitor,
 }
 
 impl Default for Behaviour {
@@ -53,6 +101,7 @@ impl Default for Behaviour {
                 MethodKind::KeyboardInteractive,
             ],
             allow_none: false,
+            monitor: Monitor::Linux,
         }
     }
 }
@@ -69,6 +118,9 @@ struct Srv {
     beh: Behaviour,
     rec: Arc<Mutex<Recorded>>,
     kbd_step: usize,
+    /// The first channel is the terminal; every later one is an extra.
+    terminal: Option<ChannelId>,
+    monitors: Vec<ChannelId>,
 }
 
 impl server::Server for Srv {
@@ -173,10 +225,32 @@ impl server::Handler for Srv {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.rec.lock().unwrap().channels_requested += 1;
+        if self.terminal.is_none() {
+            self.terminal = Some(channel.id());
+        } else {
+            match self.beh.monitor {
+                Monitor::RefuseOpen => {
+                    reply
+                        .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                        .await;
+                    return Ok(());
+                }
+                Monitor::LateOpen(delay) => {
+                    // Off the connection loop, so the terminal keeps working meanwhile.
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        reply.accept().await;
+                    });
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         reply.accept().await;
         Ok(())
     }
@@ -240,6 +314,17 @@ impl server::Handler for Srv {
         Ok(())
     }
 
+    async fn channel_close(
+        &mut self,
+        channel: ChannelId,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if self.terminal != Some(channel) {
+            self.rec.lock().unwrap().channels_closed += 1;
+        }
+        Ok(())
+    }
+
     async fn exec_request(
         &mut self,
         channel: ChannelId,
@@ -247,6 +332,22 @@ impl server::Handler for Srv {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let cmd = String::from_utf8_lossy(data).into_owned();
+        if cmd.contains("@@cracamole:") {
+            self.rec.lock().unwrap().monitor_execs.push(cmd);
+            if self.beh.monitor == Monitor::RefuseExec {
+                session.channel_failure(channel)?;
+                return Ok(());
+            }
+            self.monitors.push(channel);
+            session.channel_success(channel)?;
+            if self.beh.monitor == Monitor::NotLinux {
+                session.data(channel, b"@@cracamole:unsupported\n".to_vec())?;
+                session.exit_status_request(channel, 0)?;
+                session.eof(channel)?;
+                session.close(channel)?;
+            }
+            return Ok(());
+        }
         self.rec.lock().unwrap().exec = Some(cmd.clone());
         session.channel_success(channel)?;
         session.data(channel, format!("ran: {cmd}\r\n").into_bytes())?;
@@ -279,6 +380,29 @@ impl server::Handler for Srv {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.monitors.contains(&channel) {
+            let line = String::from_utf8_lossy(data).trim().to_string();
+            let n = {
+                let mut r = self.rec.lock().unwrap();
+                r.monitor_requests.push(line.clone());
+                r.monitor_requests.len()
+            };
+            match self.beh.monitor {
+                Monitor::Silent | Monitor::NotLinux => {}
+                Monitor::Huge => {
+                    for _ in 0..10 {
+                        session.data(channel, vec![b'x'; 32 * 1024])?;
+                    }
+                }
+                Monitor::DfHangs if line == "all" => {
+                    session.data(channel, sample(n, true, true).into_bytes())?;
+                }
+                _ => {
+                    session.data(channel, sample(n, line == "all", false).into_bytes())?;
+                }
+            }
+            return Ok(());
+        }
         let done = {
             let mut r = self.rec.lock().unwrap();
             r.received.extend_from_slice(data);
@@ -318,6 +442,8 @@ pub async fn start_server(beh: Behaviour) -> TestServer {
         beh,
         rec: rec.clone(),
         kbd_step: 0,
+        terminal: None,
+        monitors: vec![],
     };
     let cfg = Arc::new(config);
     let task = tokio::spawn(async move {

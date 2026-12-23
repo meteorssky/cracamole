@@ -2517,3 +2517,128 @@ async fn import_endpoints_enforce_concurrency_limit_before_reading_body() {
         "after.example"
     );
 }
+
+/// Reports the negotiated `sysinfo` capability and every change of the panel switch.
+struct SysinfoSpy;
+impl ProtocolPlugin for SysinfoSpy {
+    fn name(&self) -> &'static str {
+        "ssh"
+    }
+    fn arg_names(&self) -> &'static [&'static str] {
+        &["hostname", "port"]
+    }
+    fn run(&self, mut ctx: SessionCtx, _params: Params) -> BoxFuture<Result<(), SessionError>> {
+        Box::pin(async move {
+            let report = |text: String| Instruction::new("log", [text]);
+            ctx.tx
+                .send(report(format!("capable={}", ctx.tx.caps().sysinfo)))
+                .await?;
+            let mut switch = ctx.tx.sysinfo_switch();
+            let mut watching = true;
+            loop {
+                tokio::select! {
+                    changed = switch.changed(), if watching => match changed {
+                        Ok(()) => {
+                            let open = *switch.borrow_and_update();
+                            ctx.tx.send(report(format!("open={open}"))).await?;
+                        }
+                        Err(_) => watching = false,
+                    },
+                    event = ctx.events.recv() => if event.is_none() { return Ok(()) },
+                }
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn web_tunnel_sysinfo_is_negotiated_before_the_browser_may_send_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = CancellationToken::new();
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = backend.local_addr().unwrap();
+    tokio::spawn(guacd::serve(
+        backend,
+        Arc::new(guacd::Registry::new().with(SysinfoSpy)),
+        guacd::ServerConfig::default(),
+        shutdown.clone(),
+    ));
+    let service = app(dir.path(), address, shutdown.clone()).await;
+    let cookie = login(&service).await;
+    let (_, _, connection) = call(
+        &service,
+        "POST",
+        "/api/connections",
+        Some(draft()),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web = listener.local_addr().unwrap();
+    let serving = service.clone();
+    let stop = shutdown.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            serving.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move { stop.cancelled().await })
+        .await
+        .unwrap();
+    });
+
+    for (query, negotiated) in [("sysinfo=1&", true), ("", false), ("sysinfo=0&", false)] {
+        let url = format!(
+            "ws://{web}/api/connections/{}/tunnel?{query}width=320&height=160",
+            connection["id"].as_str().unwrap()
+        );
+        let mut request = url.as_str().into_client_request().unwrap();
+        for (name, value) in [
+            ("origin", format!("http://{web}")),
+            ("cookie", cookie.clone()),
+            ("sec-websocket-protocol", "guacamole".into()),
+        ] {
+            request.headers_mut().insert(name, value.parse().unwrap());
+        }
+        let (mut socket, _response) = connect_async(request).await.unwrap();
+        let mut parser = Parser::new();
+        let mut logs = Vec::new();
+        let mut sent = false;
+        // Collect logs until the switch reports, or until the tunnel is torn down.
+        let closed = loop {
+            let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .unwrap();
+            let Some(Ok(message)) = message else {
+                break true;
+            };
+            if let Message::Text(text) = message {
+                parser.feed(text.as_bytes()).unwrap();
+                while let Some(i) = parser.next_instruction() {
+                    if i.opcode == "log" {
+                        logs.push(i.args[0].clone());
+                    }
+                }
+            }
+            if !sent && !logs.is_empty() {
+                sent = true;
+                let open = Instruction::new("sysinfo", ["1"]).encode();
+                socket
+                    .send(Message::Text(String::from_utf8(open).unwrap().into()))
+                    .await
+                    .unwrap();
+            }
+            if logs.len() == 2 {
+                break false;
+            }
+        };
+        assert_eq!(closed, !negotiated, "{query}");
+        if negotiated {
+            assert_eq!(logs, ["capable=true", "open=true"]);
+        } else {
+            assert_eq!(logs, ["capable=false"], "{query}");
+        }
+    }
+    shutdown.cancel();
+}

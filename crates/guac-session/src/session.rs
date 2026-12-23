@@ -75,6 +75,8 @@ pub struct SessionTx {
     /// (standalone guacd over TCP, or a front end that did not negotiate the
     /// `webrtc` capability); plugins gate on [`SessionTx::has_media`].
     media: Option<mpsc::Sender<Bytes>>,
+    /// Whether the client's system information panel is open.
+    sysinfo: watch::Receiver<bool>,
 }
 
 impl SessionTx {
@@ -109,6 +111,18 @@ impl SessionTx {
             .send(SessionOut::Text(ins))
             .await
             .map_err(|_| SessionError::Closed)
+    }
+
+    /// Queue an instruction only if there is room right now; `false` when it was dropped.
+    pub fn try_send(&self, ins: Instruction) -> bool {
+        self.out.try_send(SessionOut::Text(ins)).is_ok()
+    }
+
+    /// The client's system information panel switch: `true` while it is open. Only ever
+    /// changes for clients that announced [`ClientCaps::sysinfo`]; the channel closes when the
+    /// client stops being read.
+    pub fn sysinfo_switch(&self) -> watch::Receiver<bool> {
+        self.sysinfo.clone()
     }
 
     /// Queue one binary image frame. Only meaningful once the client
@@ -264,6 +278,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
     out: mpsc::Sender<SessionOut>,
     sync: Arc<SyncState>,
     max_clipboard: usize,
+    sysinfo: Option<watch::Sender<bool>>,
 ) -> Result<(), SessionError> {
     let mut clipboards = Clipboards::new(max_clipboard);
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -344,6 +359,17 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 None => None,
             },
             "nop" | "ack" => None,
+            "sysinfo" if sysinfo.is_some() => {
+                let open = match ins.args.first().map(String::as_str) {
+                    Some("1") => Some(true),
+                    Some("0") => Some(false),
+                    _ => None,
+                };
+                if let (Some(open), Some(switch)) = (open, &sysinfo) {
+                    switch.send_if_modified(|v| std::mem::replace(v, open) != open);
+                }
+                None
+            }
             other => {
                 tracing::debug!(opcode = other, "ignoring unsupported input instruction");
                 None
@@ -402,12 +428,15 @@ where
         acked: ack_tx,
     });
 
+    let (sysinfo_tx, sysinfo_rx) = watch::channel(false);
+    let sysinfo_tx = hs.caps.sysinfo.then_some(sysinfo_tx);
     let tx = SessionTx {
         out: out_tx.clone(),
         sync: sync.clone(),
         cancel: cancel.clone(),
         caps: Arc::new(hs.caps),
         media,
+        sysinfo: sysinfo_rx,
     };
     let ctx = SessionCtx { tx, events: ev_rx };
 
@@ -458,6 +487,7 @@ where
         out_tx.clone(),
         sync,
         cfg.max_clipboard,
+        sysinfo_tx,
     ));
     let mut plugin_h = tokio::spawn(plugin.run(ctx, hs.params));
 

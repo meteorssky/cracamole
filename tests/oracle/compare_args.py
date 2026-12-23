@@ -55,9 +55,12 @@ def args_at(host, port, protocol):
         raise RuntimeError("response exceeded protocol limits")
 
 
-def accepted_args(oracle, candidate, allow_terminal_encoding=False):
-    """Keep raw equality meaningful; accept only the documented appended extension when requested."""
-    extension = b",18.character-encoding;"
+def accepted_args(oracle, candidate, allow_terminal_encoding=False, protocol="telnet"):
+    """Keep raw equality meaningful; accept only the documented appended extensions when requested."""
+    extension = b",18.character-encoding"
+    if protocol == "ssh":
+        extension += b",18.enable-system-info"
+    extension += b";"
     return oracle == candidate or (allow_terminal_encoding and candidate == oracle[:-1] + extension)
 
 
@@ -82,7 +85,8 @@ def main():
             "candidate": candidate.decode(),
             "stable": oracle == repeat,
             "equal": oracle == candidate,
-            "accepted": accepted_args(oracle, candidate, options.allow_terminal_encoding_extension),
+            "accepted": accepted_args(
+                oracle, candidate, options.allow_terminal_encoding_extension, protocol),
         }
         oracle_args = instruction(oracle.decode())[0][2:]
         candidate_args = instruction(candidate.decode())[0][2:]

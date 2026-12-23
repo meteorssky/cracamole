@@ -28,6 +28,8 @@ cargo bench -p guac-terminal --bench mvp --locked
 
 文件以繁體中文撰寫,請沿用。
 
+SSH 主機系統資訊（僅 Linux、預設關閉）：連線參數 `enable-system-info=true`、握手能力 `sysinfo` 與瀏覽器面板開啟三者同時成立才另開 exec 通道（`crates/proto-ssh` 的 `collector.rs` 管理通道、`sysinfo.rs` 解析）。遠端腳本須維持單行、不含單引號／反斜線／`!`。未協商能力時不得送出 `sysinfo` 指令。限制見 README。
+
 終端機編碼：SSH／Telnet 預設 UTF-8，`character-encoding` 可明確選擇 Big5、GBK、GB18030 與日韓等舊編碼；僅轉換遠端終端機文字。SSH 驗證與 Web／Guacamole 仍用 Unicode，RDP 剪貼簿維持 Unicode；不得正規化密碼。跨封包解碼、不可表示輸入的整批拒絕及真實瀏覽器字形比較見 README 與 `scripts/text_dev.sh`。C oracle 須明確傳入 `--allow-terminal-encoding-extension`，不能把前綴不符當作相容。
 
 ## C 版參考原始碼

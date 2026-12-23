@@ -19,6 +19,10 @@ struct Rig {
 }
 
 async fn connect(srv: &TestServer, values: &[(&str, &str)]) -> Rig {
+    connect_with(srv, values, false).await
+}
+
+async fn connect_with(srv: &TestServer, values: &[(&str, &str)], sysinfo: bool) -> Rig {
     let port = srv.addr.port().to_string();
     let key = srv.host_key.public_key().to_openssh().unwrap();
     let mut v: Vec<(&str, &str)> = vec![
@@ -30,10 +34,10 @@ async fn connect(srv: &TestServer, values: &[(&str, &str)]) -> Rig {
         v.push(("host-key", &key));
     }
     v.extend_from_slice(values);
-    connect_raw(&v).await
+    connect_raw(&v, sysinfo).await
 }
 
-async fn connect_raw(values: &[(&str, &str)]) -> Rig {
+async fn connect_raw(values: &[(&str, &str)], sysinfo: bool) -> Rig {
     let plugin: Arc<dyn ProtocolPlugin> = Arc::new(SshPlugin);
     let (c, s) = duplex(1 << 20);
     let server = tokio::spawn(async move {
@@ -62,6 +66,7 @@ async fn connect_raw(values: &[(&str, &str)]) -> Rig {
         .await
     });
     let mut client = SimClient::new(c);
+    client.sysinfo = sysinfo;
     client.handshake("ssh", values, 800, 480).await;
     Rig {
         client,
@@ -742,13 +747,16 @@ async fn ssh_i_20_connection_refused_maps_to_upstream_unavailable() {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port().to_string();
     drop(l);
-    let mut r = connect_raw(&[
-        ("hostname", "127.0.0.1"),
-        ("port", &port),
-        ("username", "a"),
-        ("password", "b"),
-        ("timeout", "10"),
-    ])
+    let mut r = connect_raw(
+        &[
+            ("hostname", "127.0.0.1"),
+            ("port", &port),
+            ("username", "a"),
+            ("password", "b"),
+            ("timeout", "10"),
+        ],
+        false,
+    )
     .await;
     let e = r.client.expect("error").await;
     assert_eq!(e.args[1], "520");
@@ -766,13 +774,16 @@ async fn ssh_i_21_non_ssh_server_is_an_upstream_error_not_a_hang() {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
-    let mut r = connect_raw(&[
-        ("hostname", "127.0.0.1"),
-        ("port", &port),
-        ("username", "a"),
-        ("password", "b"),
-        ("timeout", "3"),
-    ])
+    let mut r = connect_raw(
+        &[
+            ("hostname", "127.0.0.1"),
+            ("port", &port),
+            ("username", "a"),
+            ("password", "b"),
+            ("timeout", "3"),
+        ],
+        false,
+    )
     .await;
     let e = r.client.expect("error").await;
     assert!(e.args[1] == "515" || e.args[1] == "514", "{e:?}");
@@ -780,7 +791,7 @@ async fn ssh_i_21_non_ssh_server_is_an_upstream_error_not_a_hang() {
 
 #[tokio::test]
 async fn ssh_i_22_missing_hostname_is_a_client_error() {
-    let mut r = connect_raw(&[("username", "a")]).await;
+    let mut r = connect_raw(&[("username", "a")], false).await;
     let e = r.client.expect("error").await;
     assert_eq!(e.args[1], "768");
 }
