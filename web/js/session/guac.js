@@ -4,6 +4,7 @@
 import { MODIFIER_KEYSYMS } from './keys.js';
 import { classify } from './reasons.js';
 import { createStats } from './stats.js';
+import { attachSysinfo, sysinfoEnabled } from './sysinfo.js';
 import { encodeClipboard, receiveClipboard, sendClipboard } from './text.js';
 import { createBinaryTunnel } from './tunnel.js';
 import { fitVideo, remotePoint } from './video-fit.js';
@@ -75,6 +76,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     },
   );
   const client = new Guacamole.Client(tunnel);
+  const sysinfo = attachSysinfo(tunnel);
   const display = client.getDisplay();
   drawBinaryFrame = frame => {
     const layer = display.getDefaultLayer();
@@ -384,6 +386,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
 
   const session = {
     connection,
+    sysinfo,
     get state() {
       return state;
     },
@@ -458,6 +461,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
       keyboard.onkeyup = null;
       keyboard.reset();
       stopWebRTC();
+      sysinfo.stop();
       client.disconnect();
       host.remove();
     },
@@ -470,6 +474,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     binary: 1,
   });
   if (mediaPath) connectParams.set('webrtc', '1');
+  if (sysinfoEnabled(connection)) connectParams.set('sysinfo', '1');
   stats.arm(() => client.connect(connectParams.toString()));
   onState('connecting');
   return session;

@@ -58,6 +58,12 @@ export const OPTION_SECTIONS = [
         hint: '每隔幾秒送一次心跳，避免閒置時被防火牆或伺服器中斷。留空或 0 表示不送。',
       },
       { name: 'locale', label: '語系（LANG）', type: 'text', placeholder: '例如：zh_TW.UTF-8' },
+      {
+        name: 'enable-system-info',
+        label: '顯示主機資訊（僅 Linux）',
+        type: 'checkbox',
+        hint: '會在同一條 SSH 連線另開一個通道執行唯讀查詢。若金鑰設有強制指令，請不要開啟。',
+      },
     ],
   },
   {

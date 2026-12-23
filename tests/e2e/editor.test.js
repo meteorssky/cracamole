@@ -48,6 +48,7 @@ function createEditorDom() {
     command: createField(),
     'server-alive-interval': createField(),
     locale: createField(),
+    'enable-system-info': createField(),
     'enable-wallpaper': createField(),
     'enable-font-smoothing': createField(),
     'enable-full-window-drag': createField(),
