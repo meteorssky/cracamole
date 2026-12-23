@@ -149,16 +149,18 @@
             </div>
           </div>
         </div>
-        <section id="clipboard-panel" class="clipboard" hidden>
-          <div class="field">
-            <label class="field__label" for="clipboard-text">剪貼簿內容</label>
-            <textarea class="input" id="clipboard-text" rows="3" spellcheck="false"></textarea>
-          </div>
-          <div class="clipboard__actions">
-            <button id="paste-clipboard" class="btn btn--primary btn--small" type="button">貼上到終端機</button>
-            <button id="copy-clipboard" class="btn btn--small" type="button">複製內容</button>
-          </div>
-        </section>
+        <div class="stage__dock">
+          <section id="clipboard-panel" class="clipboard" hidden>
+            <div class="field">
+              <label class="field__label" for="clipboard-text">剪貼簿內容</label>
+              <textarea class="input" id="clipboard-text" rows="3" spellcheck="false"></textarea>
+            </div>
+            <div class="clipboard__actions">
+              <button id="paste-clipboard" class="btn btn--primary btn--small" type="button">貼上到終端機</button>
+              <button id="copy-clipboard" class="btn btn--small" type="button">複製內容</button>
+            </div>
+          </section>
+        </div>
         <div id="keybar" class="keybar" role="toolbar" aria-label="輔助按鍵" hidden></div>
       </main>
     </div>

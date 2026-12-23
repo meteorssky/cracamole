@@ -1,7 +1,15 @@
 /* Page layout: login, top bar, library drawer, stage (terminal), status bar. */
 
+/* The warning banner takes its own height; whatever is below gets the rest of the viewport. */
+body {
+  display: flex;
+  flex-direction: column;
+  block-size: 100vh;
+  block-size: 100dvh;
+}
+
 .login {
-  min-height: 100vh;
+  flex: 1 0 auto;
   display: grid;
   place-content: center;
   justify-items: center;
@@ -58,8 +66,8 @@
   grid-template-columns: minmax(0, 1fr); /* the remote display must never widen the page */
   grid-template-rows: minmax(0, 1fr); /* the status bar floats over the stage so it never resizes the remote display */
   position: relative;
-  block-size: 100vh;
-  block-size: 100dvh;
+  flex: 1 1 0;
+  min-block-size: 0;
 }
 
 .session-chip {
@@ -195,6 +203,37 @@
   min-inline-size: 0;
   min-block-size: 0;
   background: var(--terminal-bg);
+  container-type: size; /* lets floating panels size themselves against the stage (cqh) */
+}
+
+/* The status bar floats over the bottom of the stage; keep the helper keys above it. The space
+   stays when the bar is collapsed, so collapsing never resizes the remote screen. */
+.stage:has(> .keybar:not([hidden]))::after {
+  content: "";
+  flex: none;
+  block-size: calc(var(--statusbar-h) + env(safe-area-inset-bottom, 0px));
+  background: var(--surface-raised);
+}
+
+/* Zero-height anchor above the helper keys: the clipboard floats upwards from it. */
+.stage__dock {
+  position: relative;
+  flex: none;
+  z-index: 12;
+}
+
+.stage__dock > .clipboard {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  max-block-size: 50cqh;
+  overflow-y: auto;
+  box-shadow: var(--shadow-2);
+}
+
+/* without helper keys the anchor sits under the status bar */
+.stage__dock:has(~ .keybar[hidden]) > .clipboard {
+  inset-block-end: calc(var(--statusbar-h) + env(safe-area-inset-bottom, 0px));
 }
 
 .chrome-pill {
