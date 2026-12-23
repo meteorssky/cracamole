@@ -133,6 +133,7 @@ pub static ASSETS: &[Asset] = &[
     asset!("js/session/text.js", JS, "js/session/text.js"),
     asset!("js/session/keys.js", JS, "js/session/keys.js"),
     asset!("js/session/reasons.js", JS, "js/session/reasons.js"),
+    asset!("js/session/stats.js", JS, "js/session/stats.js"),
     asset!("js/views/drawer.js", JS, "js/views/drawer.js"),
     asset!("js/views/login.js", JS, "js/views/login.js"),
     asset!("js/views/library.js", JS, "js/views/library.js"),
@@ -150,6 +151,7 @@ pub static ASSETS: &[Asset] = &[
         "js/views/option-sections.js"
     ),
     asset!("js/views/stage.js", JS, "js/views/stage.js"),
+    asset!("js/views/stats.js", JS, "js/views/stats.js"),
     asset!("js/views/trust.js", JS, "js/views/trust.js"),
     asset!("js/views/logs.js", JS, "js/views/logs.js"),
     asset!("vendor/guacamole.js", JS, "vendor/guacamole.js"),

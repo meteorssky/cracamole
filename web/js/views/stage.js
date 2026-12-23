@@ -8,6 +8,7 @@ import { resolveWebrtcEnabled } from '../session/webrtc-gate.js';
 import { state as appState } from '../state.js';
 import { toast } from '../ui/toast.js';
 import { confirmAction } from '../ui/dialog.js';
+import { hideStats, initStats, refreshStats } from './stats.js';
 import { setChromeCollapsed, setDrawerOpen, setDrawerOverlay } from './drawer.js';
 
 // Every open connection is a record; only `current` is on screen, the others stay connected.
@@ -33,12 +34,14 @@ function setStatus(text, dotState) {
 }
 
 function setControls(connected) {
-  for (const id of ['toggle-clipboard', 'toggle-keybar', 'collapse-chrome']) $(id).disabled = !connected;
+  for (const id of ['toggle-clipboard', 'toggle-keybar', 'toggle-stats', 'collapse-chrome']) $(id).disabled = !connected;
   const params = current?.connection.params || {};
   const canPaste = connected && params['read-only'] !== 'true' && params['disable-paste'] !== 'true';
   $('quick-paste').disabled = !canPaste;
   $('paste-clipboard').disabled = !canPaste;
   $('disconnect').disabled = !current;
+  if (!connected) hideStats();
+  else refreshStats();
   if (!connected) {
     $('clipboard-panel').hidden = true;
     $('toggle-clipboard').setAttribute('aria-expanded', 'false');
@@ -470,6 +473,7 @@ export function initStage(callbacks) {
   $('disconnect').addEventListener('click', () => closeSession());
   $('back-to-menu').addEventListener('click', () => leaveSession());
   $('pill-back').addEventListener('click', () => leaveSession());
+  initStats(() => current);
   $('toggle-keybar').addEventListener('click', () => setKeybarVisible($('keybar').hidden));
   $('send-cad').addEventListener('click', () => current?.session?.sendCombo(CTRL_ALT_DEL));
   $('toggle-clipboard').addEventListener('click', () => {

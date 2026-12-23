@@ -267,6 +267,17 @@ test('retained sessions stay connected while switching hosts', async ({ page, re
   await page.locator('#expand-chrome').click();
   await expect(page.locator('#statusbar')).toBeVisible();
   expect(await paneBox()).toEqual(before);
+  // 連線資訊面板：浮在畫面上，不改變遠端畫面尺寸，並有即時數字。
+  await page.locator('#toggle-stats').click();
+  const stats = page.getByRole('region', { name: '連線資訊' });
+  await expect(stats).toBeVisible();
+  expect(await paneBox()).toEqual(before);
+  await expect(stats.getByText('延遲（目前）')).toBeVisible();
+  await expect(stats.locator('.stats__row', { hasText: '延遲（目前）' }).locator('dd')).toHaveText(/\d+(\.\d)? ms/, { timeout: 10000 });
+  await expect(stats.locator('.stats__row', { hasText: '連線品質' }).locator('dd')).toHaveText(/良好|普通|不佳/);
+  await expect(stats.locator('.stats__row', { hasText: '協定' }).locator('dd')).toHaveText('SSH');
+  await page.getByRole('button', { name: '關閉連線資訊' }).click();
+  await expect(stats).toBeHidden();
   // 返回選單也保留；「中斷連線」只關閉目前這一條。
   await page.getByRole('button', { name: '← 返回選單' }).filter({ visible: true }).first().click();
   await expect(page.locator('#terminal-status')).toHaveText('未連線');

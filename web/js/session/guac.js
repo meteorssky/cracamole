@@ -3,6 +3,7 @@
 // tunnel.js and the H.264 WebRTC media path (Phase 3 Stage 0e) in webrtc.js.
 import { MODIFIER_KEYSYMS } from './keys.js';
 import { classify } from './reasons.js';
+import { createStats } from './stats.js';
 import { encodeClipboard, receiveClipboard, sendClipboard } from './text.js';
 import { createBinaryTunnel } from './tunnel.js';
 import { fitVideo, remotePoint } from './video-fit.js';
@@ -101,6 +102,8 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   };
   // Re-fit when the remote display changes size (server-side resize).
   display.onresize = fitDisplay;
+  const stats = createStats();
+  client.onsync = () => stats.frame();
   const host = document.createElement('div');
   host.className = 'display-host';
   host.append(display.getElement());
@@ -414,6 +417,16 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     focus() {
       focusInput();
     },
+    // Connection quality plus the remote display size; polled by the info panel.
+    stats() {
+      return {
+        ...stats.snapshot(),
+        width: display.getWidth(),
+        height: display.getHeight(),
+        mountWidth: mount.clientWidth,
+        mountHeight: mount.clientHeight,
+      };
+    },
     // Called before the session is hidden so no key stays pressed on the remote.
     release() {
       keyboard.reset();
@@ -428,6 +441,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
       userInitiated = true;
       disposed = true;
       resizeObserver.disconnect();
+      stats.stop();
       mount.removeEventListener('focus', onMountFocus);
       mount.removeEventListener('focusout', onFocusOut);
       mount.removeEventListener('keydown', onKeyDown, true);
@@ -456,7 +470,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     binary: 1,
   });
   if (mediaPath) connectParams.set('webrtc', '1');
-  client.connect(connectParams.toString());
+  stats.arm(() => client.connect(connectParams.toString()));
   onState('connecting');
   return session;
 }
