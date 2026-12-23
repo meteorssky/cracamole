@@ -56,10 +56,14 @@ async fn error_after_failed_write(
     let read_error = async {
         for _ in 0..64 {
             match session.read().await {
-                Ok(Some(instruction)) if instruction.opcode == "error" => {
+                Ok(Some(guac_session::SessionInput::Instruction(instruction)))
+                    if instruction.opcode == "error" =>
+                {
                     return Some(remote_error(&instruction));
                 }
-                Ok(Some(instruction)) if instruction.opcode != "disconnect" => {}
+                // Binary frames and non-error instructions: keep draining.
+                Ok(Some(guac_session::SessionInput::Instruction(_)))
+                | Ok(Some(guac_session::SessionInput::Binary(_))) => {}
                 _ => return None,
             }
         }
@@ -193,7 +197,15 @@ pub async fn run(
                 None => return Ok(()),
             },
             incoming = session.read() => {
-                let instruction = incoming?.ok_or("session closed without disconnect")?;
+                let unit = incoming?.ok_or("session closed without disconnect")?;
+                let instruction = match unit {
+                    guac_session::SessionInput::Instruction(i) => i,
+                    guac_session::SessionInput::Binary(frame) => {
+                        // Binary image band: raw PNG/JPEG bytes, no base64.
+                        dirty |= display.apply_frame(&frame).map_err(str::to_string)?;
+                        continue;
+                    }
+                };
                 match instruction.opcode.as_str() {
                     "clipboard" => {
                         if instruction.args.len() != 2 { return Err("invalid clipboard".into()); }
@@ -210,7 +222,10 @@ pub async fn run(
                         let text = clipboards.finish(&instruction.args[0]).map_err(|_| "invalid clipboard text")?;
                         clipboard.send_replace(Some(Arc::from(text)));
                     }
-                    "size" | "img" | "blob" | "end" => {
+                    // `copy` replays a framebuffer move (terminal scroll);
+                    // the native display applies it pixel-for-pixel like the
+                    // server's memmove.
+                    "size" | "img" | "copy" | "blob" | "end" => {
                         if instruction.opcode == "img" && instruction.args.first().is_some_and(|id| clipboards.contains(id)) { return Err("duplicate stream".into()); }
                         dirty |= display.apply(&instruction).map_err(str::to_string)?;
                     }

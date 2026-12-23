@@ -8,6 +8,10 @@ license.workspace = true
 guac-session = { path = "../guac-session" }
 guac-display = { path = "../guac-display" }
 guac-protocol = { path = "../guac-protocol" }
+# Phase 3 (D-15): the shared H.264 delivery state (VideoPipeline) and the
+# media-channel payload type.
+proto-media = { path = "../proto-media" }
+bytes = "1"
 tokio.workspace = true
 tracing.workspace = true
 base64 = "0.23"
@@ -19,7 +23,13 @@ num-bigint = "0.4"
 getrandom = "0.4"
 # ZRLE encoding.
 flate2 = "1"
+# Tight encoding JPEG sub-encoding (same version and features as cracamole-desktop).
+jpeg-decoder = { version = "0.3", default-features = false, features = ["platform_independent"] }
 
 [dev-dependencies]
 guac-testkit = { path = "../guac-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
+jpeg-encoder = "0.7"
+# Pinned to the exact version proto-media encodes with (Stage 0a), so the
+# integration tests decode with the same codec build.
+openh264 = "=0.9.10"

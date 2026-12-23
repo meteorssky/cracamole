@@ -4,10 +4,12 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use cracamole_web::{router, WebConfig};
+use cracamole_web::{media::MediaRegistry, router, WebConfig, WebRtcConfig};
 use futures_util::{SinkExt, StreamExt};
-use guac_protocol::{Instruction, Parser};
+use guac_protocol::{BinaryFrame, Instruction, Mime, Parser};
 use guac_session::{BoxFuture, InputEvent, Params, ProtocolPlugin, SessionCtx, SessionError};
+use rtc::peer_connection::configuration::media_engine::{MediaEngine, MIME_TYPE_H264};
+use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters, RtpCodecKind};
 use serde_json::{json, Value};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
@@ -17,6 +19,11 @@ use tokio_tungstenite::{
 };
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
+use webrtc::media_stream::track_remote::TrackRemote;
+use webrtc::peer_connection::{
+    PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCIceGatheringState,
+    RTCPeerConnectionState,
+};
 
 const PASSWORD: &str = "correct-admin-password";
 
@@ -24,6 +31,23 @@ async fn app(
     directory: &std::path::Path,
     backend: SocketAddr,
     shutdown: CancellationToken,
+) -> Router {
+    app_with_registry(
+        directory,
+        backend,
+        shutdown,
+        Arc::new(MediaRegistry::default()),
+    )
+    .await
+}
+
+/// Like [`app`], but with a caller-supplied media registry so a test can
+/// observe the daemon→web media entries (Stage 0d lifecycle assertions).
+async fn app_with_registry(
+    directory: &std::path::Path,
+    backend: SocketAddr,
+    shutdown: CancellationToken,
+    media_registry: Arc<MediaRegistry>,
 ) -> Router {
     router(WebConfig {
         username: "admin".into(),
@@ -33,6 +57,36 @@ async fn app(
         trusted_proxies: Vec::new(),
         backend: backend.into(),
         shutdown,
+        media_registry,
+        webrtc: WebRtcConfig {
+            enabled: true,
+            turn: None,
+        },
+    })
+    .await
+    .unwrap()
+}
+
+/// Like [`app`], but with a caller-supplied WebRTC switch (the
+/// `CRACAMOLE_WEBRTC` environment equivalent) so the disabled path — the
+/// browser-side gate, the ignored `?webrtc=1` and the rejected signaling —
+/// can be pinned down.
+async fn app_with_webrtc(
+    directory: &std::path::Path,
+    backend: SocketAddr,
+    shutdown: CancellationToken,
+    webrtc: WebRtcConfig,
+) -> Router {
+    router(WebConfig {
+        username: "admin".into(),
+        password: PASSWORD.into(),
+        data_dir: directory.into(),
+        secure_cookie: false,
+        trusted_proxies: Vec::new(),
+        backend: backend.into(),
+        shutdown,
+        media_registry: Arc::new(MediaRegistry::default()),
+        webrtc,
     })
     .await
     .unwrap()
@@ -462,7 +516,9 @@ async fn web_connection_validation_rejects_unsupported_protocols_and_oversized_v
         json!({"name":"K8s","protocol":"kubernetes","params":{"hostname":"host"}}),
         json!({"name":"Blank","protocol":"ssh","params":{"hostname":""}}),
         json!({"name":"Port","protocol":"ssh","params":{"hostname":"host","port":"65536"}}),
-        json!({"name":"Long","protocol":"ssh","params":{"hostname":"host","password":"x".repeat(8193)}}),
+        // 65537 = MAX_ELEMENT_LEN (65536) + 1: the store bounds parameter
+        // values by the protocol parser's element cap.
+        json!({"name":"Long","protocol":"ssh","params":{"hostname":"host","password":"x".repeat(65537)}}),
         json!({"name":"Unknown","protocol":"ssh","params":{"hostname":"host","unrecognized-setting":"x"}}),
     ];
     for value in invalids {
@@ -589,6 +645,11 @@ async fn web_login_rate_limit_and_corrupt_storage_fail_explicitly() {
         trusted_proxies: Vec::new(),
         backend: "127.0.0.1:1".parse::<SocketAddr>().unwrap().into(),
         shutdown: CancellationToken::new(),
+        media_registry: Arc::new(MediaRegistry::default()),
+        webrtc: WebRtcConfig {
+            enabled: true,
+            turn: None,
+        },
     })
     .await;
     assert!(result.is_err());
@@ -613,6 +674,11 @@ async fn web_trusted_proxy_preserves_independent_login_limits() {
         trusted_proxies: vec!["127.0.0.1".parse().unwrap()],
         backend: "127.0.0.1:1".parse::<SocketAddr>().unwrap().into(),
         shutdown: CancellationToken::new(),
+        media_registry: Arc::new(MediaRegistry::default()),
+        webrtc: WebRtcConfig {
+            enabled: true,
+            turn: None,
+        },
     })
     .await
     .unwrap();
@@ -850,6 +916,20 @@ impl ProtocolPlugin for Spy {
             ctx.tx
                 .send(Instruction::new("size", ["0", "320", "160"]))
                 .await?;
+            if ctx.tx.caps().binary_frames {
+                // Binary-channel client: the band goes out as one frame.
+                let mut data = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+                data.extend(std::iter::repeat_n(0xABu8, 64));
+                ctx.tx
+                    .send_frame(BinaryFrame {
+                        stream: 0,
+                        x: 0,
+                        y: 0,
+                        mime: Mime::Png,
+                        data,
+                    })
+                    .await?;
+            }
             ctx.tx.sync().await?;
             while let Some(event) = ctx.events.recv().await {
                 if let InputEvent::Key { keysym, .. } = event {
@@ -858,6 +938,75 @@ impl ProtocolPlugin for Spy {
                         .await?;
                 }
             }
+            Ok(())
+        })
+    }
+}
+
+/// A plugin that reports the client capabilities the daemon negotiated, as a
+/// `log` instruction. Lets a web-tunnel test assert what the backend saw for
+/// a given `?webrtc=1` / `?binary=1` query.
+struct CapsSpy;
+impl ProtocolPlugin for CapsSpy {
+    fn name(&self) -> &'static str {
+        "ssh"
+    }
+    fn arg_names(&self) -> &'static [&'static str] {
+        &["hostname", "port"]
+    }
+    fn run(&self, mut ctx: SessionCtx, _params: Params) -> BoxFuture<Result<(), SessionError>> {
+        Box::pin(async move {
+            let caps = ctx.tx.caps();
+            ctx.tx
+                .send(Instruction::new(
+                    "log",
+                    [
+                        format!("webrtc={}", caps.webrtc),
+                        format!("binary={}", caps.binary_frames),
+                        format!("media={}", ctx.tx.has_media()),
+                    ],
+                ))
+                .await?;
+            ctx.tx.sync().await?;
+            while let Some(_event) = ctx.events.recv().await {}
+            Ok(())
+        })
+    }
+}
+
+/// A plugin that paints one oversized band (larger than the bridge's
+/// tungstenite write buffer) so the binary path is exercised past any
+/// 128 KiB buffering threshold.
+struct BigBand {
+    band_bytes: usize,
+}
+impl ProtocolPlugin for BigBand {
+    fn name(&self) -> &'static str {
+        "ssh"
+    }
+    fn arg_names(&self) -> &'static [&'static str] {
+        &["hostname", "port"]
+    }
+    fn run(&self, mut ctx: SessionCtx, _params: Params) -> BoxFuture<Result<(), SessionError>> {
+        let band_bytes = self.band_bytes;
+        Box::pin(async move {
+            ctx.tx
+                .send(Instruction::new("size", ["0", "320", "160"]))
+                .await?;
+            // A PNG signature plus `band_bytes` of filler: one binary frame.
+            let mut data = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            data.resize(8 + band_bytes, 0xCD);
+            ctx.tx
+                .send_frame(BinaryFrame {
+                    stream: 0,
+                    x: 0,
+                    y: 0,
+                    mime: Mime::Png,
+                    data,
+                })
+                .await?;
+            ctx.tx.sync().await?;
+            while ctx.events.recv().await.is_some() {}
             Ok(())
         })
     }
@@ -991,6 +1140,786 @@ async fn web_tunnel_auth_origin_server_owned_parameters_ping_and_logout() {
     };
     assert_eq!(u16::from(frame.code), 1000);
     shutdown.cancel();
+}
+
+#[tokio::test]
+async fn web_tunnel_binary_frame_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = CancellationToken::new();
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = backend.local_addr().unwrap();
+    let (captured, _capture) = tokio::sync::mpsc::channel(2);
+    tokio::spawn(guacd::serve(
+        backend,
+        Arc::new(guacd::Registry::new().with(Spy { captured })),
+        guacd::ServerConfig::default(),
+        shutdown.clone(),
+    ));
+    let service = app(dir.path(), address, shutdown.clone()).await;
+    let cookie = login(&service).await;
+    let (_, _, connection) = call(
+        &service,
+        "POST",
+        "/api/connections",
+        Some(draft()),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web = listener.local_addr().unwrap();
+    let serving = service.clone();
+    let stop = shutdown.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            serving.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move { stop.cancelled().await })
+        .await
+        .unwrap();
+    });
+    // `?binary=1` opts the session into the binary frame channel.
+    let url = format!(
+        "ws://{web}/api/connections/{}/tunnel?binary=1&width=320&height=160",
+        connection["id"].as_str().unwrap()
+    );
+    let mut request = url.as_str().into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", format!("http://{web}").parse().unwrap());
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "guacamole".parse().unwrap());
+    let (mut socket, _response) = connect_async(request).await.unwrap();
+
+    // Text controls (uuid, size) still arrive as text; the band arrives as
+    // one WebSocket binary message; no img/blob/end for a binary client.
+    let mut parser = Parser::new();
+    let mut seen_uuid = false;
+    let mut seen_size = false;
+    let mut frame: Option<Vec<u8>> = None;
+    while !(seen_uuid && seen_size && frame.is_some()) {
+        let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        match message {
+            Message::Binary(payload) => frame = Some(payload.to_vec()),
+            Message::Text(text) => {
+                parser.feed(text.as_bytes()).unwrap();
+                while let Some(i) = parser.next_instruction() {
+                    if i.opcode.is_empty() {
+                        seen_uuid = true
+                    }
+                    if i.opcode == "size" {
+                        seen_size = true
+                    }
+                    assert_ne!(i.opcode, "img", "binary client must not get img");
+                    assert_ne!(i.opcode, "blob", "binary client must not get blob");
+                }
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+    // The payload is the frame header plus the raw bytes Spy encoded —
+    // no base64, no instruction framing.
+    let decoded = BinaryFrame::decode(&frame.unwrap()).unwrap();
+    assert_eq!(decoded.stream, 0);
+    assert_eq!(decoded.x, 0);
+    assert_eq!(decoded.y, 0);
+    assert_eq!(decoded.mime, Mime::Png);
+    assert_eq!(decoded.data.len(), 72);
+    assert_eq!(
+        &decoded.data[..8],
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+    );
+    assert!(decoded.data[8..].iter().all(|&b| b == 0xAB));
+
+    // The browser→server direction still rejects binary messages (unchanged):
+    // the tunnel tears down. Control text still in flight (e.g. the sync)
+    // may arrive first; only close/EOF/error ends the tunnel.
+    socket
+        .send(Message::Binary(vec![0u8; 4].into()))
+        .await
+        .unwrap();
+    let torn_down = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(message) = socket.next().await {
+            match message {
+                Ok(Message::Close(_)) | Err(_) => return true,
+                Ok(_) => {}
+            }
+        }
+        true // stream ended without a close frame
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        torn_down,
+        "tunnel must tear down on a browser binary message"
+    );
+    shutdown.cancel();
+}
+
+#[tokio::test]
+async fn web_tunnel_webrtc_capability_reaches_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = CancellationToken::new();
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = backend.local_addr().unwrap();
+    tokio::spawn(guacd::serve(
+        backend,
+        Arc::new(guacd::Registry::new().with(CapsSpy)),
+        guacd::ServerConfig::default(),
+        shutdown.clone(),
+    ));
+    let service = app(dir.path(), address, shutdown.clone()).await;
+    let cookie = login(&service).await;
+    let (_, _, connection) = call(
+        &service,
+        "POST",
+        "/api/connections",
+        Some(draft()),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web = listener.local_addr().unwrap();
+    let serving = service.clone();
+    let stop = shutdown.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            serving.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move { stop.cancelled().await })
+        .await
+        .unwrap();
+    });
+    // `?webrtc=1` opts the session into the H.264 WebRTC media path.
+    let url = format!(
+        "ws://{web}/api/connections/{}/tunnel?webrtc=1&width=320&height=160",
+        connection["id"].as_str().unwrap()
+    );
+    let mut request = url.as_str().into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", format!("http://{web}").parse().unwrap());
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "guacamole".parse().unwrap());
+    let (mut socket, _response) = connect_async(request).await.unwrap();
+
+    // The daemon-side plugin reports the capabilities it negotiated. The
+    // tunnel turned `?webrtc=1` into the `webrtc` handshake instruction, so
+    // the backend saw `webrtc=true`; `binary` stayed off (a separate query);
+    // and `media=false` because this test's backend is a plain TCP daemon
+    // with no in-process media channel (Stage 0c wires the channel only for
+    // the in-process `BackendLink::Memory` front end, and even there it is
+    // `None` until Stage 0d connects the `RtcSession`).
+    let mut parser = Parser::new();
+    let mut log: Option<Vec<String>> = None;
+    while log.is_none() {
+        let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(text) = message {
+            parser.feed(text.as_bytes()).unwrap();
+            while let Some(i) = parser.next_instruction() {
+                if i.opcode == "log" {
+                    log = Some(i.args);
+                }
+            }
+        }
+    }
+    assert_eq!(log.unwrap(), ["webrtc=true", "binary=false", "media=false"]);
+    shutdown.cancel();
+}
+
+/// Stage 0d: the signaling endpoint's security and lifecycle gates. The happy
+/// path (a valid offer answered with an `m=video` SDP) is exercised at the
+/// [`RtcSession`] level by the loopback test, where a real webrtc-rs offer is
+/// answered; here the endpoint's HTTP-level gates are pinned down. The auth +
+/// same-origin gate is identical to the tunnel's (AGENTS.md: neither may be
+/// bypassed), plus connection lookup and the requirement that a `?webrtc=1`
+/// tunnel be open before a session is negotiated — so signaling can never
+/// create an [`cracamole_web::media::MediaEntry`] (and its UDP/ICE/DTLS
+/// resources) that no tunnel-close would ever clean up.
+#[tokio::test]
+async fn web_webrtc_signaling_endpoint_gates() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = CancellationToken::new();
+    let service = app(dir.path(), "127.0.0.1:9".parse().unwrap(), shutdown.clone()).await;
+    let cookie = login(&service).await;
+    // A real connection to signal against.
+    let (_, _, connection) = call(
+        &service,
+        "POST",
+        "/api/connections",
+        Some(draft()),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    let id = connection["id"].as_str().unwrap().to_string();
+    // The body is extracted before the handler runs (axum), so every request
+    // carries a well-formed `{"sdp": ...}`; the gates below all reject before
+    // the SDP is ever parsed, so its content is irrelevant here.
+    let body = json!({"sdp": "not-a-real-sdp"});
+
+    // 401: no cookie — the auth gate rejects before anything else.
+    let (status, _, _) = call(
+        &service,
+        "POST",
+        &format!("/api/connections/{id}/webrtc"),
+        Some(body.clone()),
+        None,
+        "http://localhost",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "signaling without a session must be 401"
+    );
+
+    // 403: a valid session cookie but a foreign Origin — the same-origin gate
+    // rejects (the tunnel enforces the identical gate).
+    let (status, _, _) = call(
+        &service,
+        "POST",
+        &format!("/api/connections/{id}/webrtc"),
+        Some(body.clone()),
+        Some(&cookie),
+        "http://evil.example",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "signaling from a foreign origin must be 403"
+    );
+
+    // 404: an authenticated, same-origin request for a connection that does
+    // not exist.
+    let (status, _, _) = call(
+        &service,
+        "POST",
+        "/api/connections/does-not-exist/webrtc",
+        Some(body.clone()),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "signaling an unknown connection must be 404"
+    );
+
+    // 409: the connection exists but no `?webrtc=1` tunnel has opened, so no
+    // media entry exists yet.
+    let (status, _, _) = call(
+        &service,
+        "POST",
+        &format!("/api/connections/{id}/webrtc"),
+        Some(body.clone()),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "signaling without an open webrtc tunnel must be 409"
+    );
+
+    shutdown.cancel();
+}
+
+/// The server-side WebRTC switch (`CRACAMOLE_WEBRTC`) reaches the browser
+/// through `GET /api/session`: the flag is `true` by default and `false`
+/// only when the operator disabled it. The browser reads it once at boot and
+/// resolves it per session (web/js/session/webrtc-gate.js).
+#[tokio::test]
+async fn web_session_endpoint_reports_the_webrtc_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = CancellationToken::new();
+    let enabled = app(dir.path(), "127.0.0.1:9".parse().unwrap(), shutdown.clone()).await;
+    let cookie = login(&enabled).await;
+    let (status, _, body) = call(
+        &enabled,
+        "GET",
+        "/api/session",
+        None,
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"authenticated": true, "webrtc": true}));
+    shutdown.cancel();
+
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = CancellationToken::new();
+    let disabled = app_with_webrtc(
+        dir.path(),
+        "127.0.0.1:9".parse().unwrap(),
+        shutdown.clone(),
+        WebRtcConfig {
+            enabled: false,
+            turn: None,
+        },
+    )
+    .await;
+    let cookie = login(&disabled).await;
+    let (status, _, body) = call(
+        &disabled,
+        "GET",
+        "/api/session",
+        None,
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"authenticated": true, "webrtc": false}));
+    shutdown.cancel();
+}
+
+/// With the server-side switch off, a `?webrtc=1` tunnel is ignored: the
+/// daemon never sees the `webrtc` handshake instruction and the session runs
+/// on the classic display path — a stale client gets a working screen, never
+/// a black one. (The media channel is absent for a second reason here: this
+/// test's backend is a plain TCP daemon, as in the enabled-path twin.)
+#[tokio::test]
+async fn web_tunnel_ignores_webrtc_when_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = CancellationToken::new();
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = backend.local_addr().unwrap();
+    tokio::spawn(guacd::serve(
+        backend,
+        Arc::new(guacd::Registry::new().with(CapsSpy)),
+        guacd::ServerConfig::default(),
+        shutdown.clone(),
+    ));
+    let service = app_with_webrtc(
+        dir.path(),
+        address,
+        shutdown.clone(),
+        WebRtcConfig {
+            enabled: false,
+            turn: None,
+        },
+    )
+    .await;
+    let cookie = login(&service).await;
+    let (_, _, connection) = call(
+        &service,
+        "POST",
+        "/api/connections",
+        Some(draft()),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web = listener.local_addr().unwrap();
+    let serving = service.clone();
+    let stop = shutdown.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            serving.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move { stop.cancelled().await })
+        .await
+        .unwrap();
+    });
+    // The client still asks for WebRTC — the server must ignore the request.
+    let url = format!(
+        "ws://{web}/api/connections/{}/tunnel?webrtc=1&width=320&height=160",
+        connection["id"].as_str().unwrap()
+    );
+    let mut request = url.as_str().into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", format!("http://{web}").parse().unwrap());
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "guacamole".parse().unwrap());
+    let (mut socket, _response) = connect_async(request).await.unwrap();
+
+    let mut parser = Parser::new();
+    let mut log: Option<Vec<String>> = None;
+    while log.is_none() {
+        let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(text) = message {
+            parser.feed(text.as_bytes()).unwrap();
+            while let Some(i) = parser.next_instruction() {
+                if i.opcode == "log" {
+                    log = Some(i.args);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        log.unwrap(),
+        ["webrtc=false", "binary=false", "media=false"],
+        "the disabled switch must drop the webrtc handshake instruction"
+    );
+    shutdown.cancel();
+}
+
+/// With the server-side switch off, the signaling endpoint rejects even an
+/// authenticated, same-origin offer (403) — before any media entry or peer
+/// connection is created. A stale browser's own fallback reopens the session
+/// on the classic path, so the rejection is clean, not a black screen.
+#[tokio::test]
+async fn web_webrtc_signaling_disabled_server_rejects() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = CancellationToken::new();
+    let service = app_with_webrtc(
+        dir.path(),
+        "127.0.0.1:9".parse().unwrap(),
+        shutdown.clone(),
+        WebRtcConfig {
+            enabled: false,
+            turn: None,
+        },
+    )
+    .await;
+    let cookie = login(&service).await;
+    let (_, _, connection) = call(
+        &service,
+        "POST",
+        "/api/connections",
+        Some(draft()),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    let id = connection["id"].as_str().unwrap();
+    let (status, _, _) = call(
+        &service,
+        "POST",
+        &format!("/api/connections/{id}/webrtc"),
+        Some(json!({"sdp": "not-a-real-sdp"})),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "signaling against a disabled server must be 403"
+    );
+    shutdown.cancel();
+}
+
+/// Stage 0d lifecycle (unit level): the media entry's `shutdown` — what the
+/// tunnel runs when it closes — closes the sender session (releasing
+/// ICE/DTLS/UDP), clears the session slot and drops the daemon→web receiver.
+/// The dispatch's observable criteria: the daemon's next `send_media` reports
+/// `Closed` (H.264 encoding stops), and the session `Arc` is released (the
+/// entry took and closed it), observed here with `Arc::strong_count`.
+#[tokio::test]
+async fn media_entry_shutdown_stops_media_and_closes_session() {
+    let registry = MediaRegistry::default();
+    let entry = registry.get_or_create("conn-1");
+
+    // A real sender session, as the signaling endpoint would store. The test
+    // holds the only Arc until the entry slot takes a clone.
+    let session = Arc::new(cracamole_web::rtc::RtcSession::new(None).await.unwrap());
+    assert_eq!(Arc::strong_count(&session), 1, "test holds the only Arc");
+    entry
+        .store_rtc(Arc::clone(&session))
+        .expect("first store must succeed");
+    assert_eq!(Arc::strong_count(&session), 2, "entry slot holds an Arc");
+    assert!(entry.rtc().is_some());
+
+    // The daemon→web receiver delivers while attached.
+    let (tx, rx) = tokio::sync::mpsc::channel::<bytes::Bytes>(8);
+    entry.attach_rx(rx);
+    assert!(tx.send(bytes::Bytes::from(vec![0u8; 4])).await.is_ok());
+
+    // Tunnel close: shutdown.
+    entry.shutdown().await;
+
+    // close() ran and the entry released its Arc: only the test's remains.
+    assert_eq!(
+        Arc::strong_count(&session),
+        1,
+        "shutdown must release the session Arc (close ran)"
+    );
+    assert!(
+        entry.rtc().is_none(),
+        "shutdown must clear the session slot"
+    );
+    // The daemon's next send_media reports Closed: no receiver remains, so
+    // H.264 encoding stops (AGENTS.md lifecycle requirement).
+    assert!(
+        tx.send(bytes::Bytes::from(vec![0u8; 4])).await.is_err(),
+        "send_media must report Closed once the tunnel drops the receiver"
+    );
+}
+
+/// Stage 0d lifecycle (tunnel level): opening a `?webrtc=1` tunnel registers a
+/// media entry under the connection id; closing the tunnel removes it from the
+/// registry (and runs the entry's shutdown), so the registry no longer holds
+/// it and a later signal finds no entry.
+#[tokio::test]
+async fn webrtc_tunnel_close_removes_the_media_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = CancellationToken::new();
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = backend.local_addr().unwrap();
+    tokio::spawn(guacd::serve(
+        backend,
+        Arc::new(guacd::Registry::new().with(CapsSpy)),
+        guacd::ServerConfig::default(),
+        shutdown.clone(),
+    ));
+    let registry = Arc::new(MediaRegistry::default());
+    let service =
+        app_with_registry(dir.path(), address, shutdown.clone(), Arc::clone(&registry)).await;
+    let cookie = login(&service).await;
+    let (_, _, connection) = call(
+        &service,
+        "POST",
+        "/api/connections",
+        Some(draft()),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    let id = connection["id"].as_str().unwrap().to_string();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web = listener.local_addr().unwrap();
+    let serving = service.clone();
+    let stop = shutdown.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            serving.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move { stop.cancelled().await })
+        .await
+        .unwrap();
+    });
+
+    // Open the tunnel with `?webrtc=1`: the upgrade registers the media entry
+    // before the WebSocket handshake completes.
+    let url = format!("ws://{web}/api/connections/{id}/tunnel?webrtc=1&width=320&height=240");
+    let mut request = url.as_str().into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", format!("http://{web}").parse().unwrap());
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "guacamole".parse().unwrap());
+    let (socket, _response) = connect_async(request).await.unwrap();
+    assert!(
+        registry.get(&id).is_some(),
+        "webrtc tunnel must register a media entry"
+    );
+
+    // Close the tunnel by dropping the socket; the server-side bridge ends and
+    // the tunnel cleanup removes the entry.
+    drop(socket);
+    let removed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if registry.get(&id).is_none() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        removed,
+        "tunnel close must remove the media entry from the registry"
+    );
+    shutdown.cancel();
+}
+
+/// A do-nothing peer connection handler: the signaling test only needs the
+/// peer connection to exist long enough to produce an offer (the endpoint
+/// answers it; no media flows and no connection state matters here).
+struct NoopHandler;
+
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for NoopHandler {
+    async fn on_ice_gathering_state_change(&self, _state: RTCIceGatheringState) {}
+    async fn on_connection_state_change(&self, _state: RTCPeerConnectionState) {}
+    async fn on_track(&self, _track: Arc<dyn TrackRemote>) {}
+}
+
+/// The H.264 codec configuration [`cracamole_web::rtc::RtcSession`]
+/// registers, mirrored by the signaling test's offerer so the answer's
+/// m-line is the unambiguous H.264 one (same parameters as
+/// `rtc_loopback.rs`).
+fn signaling_offer_codec() -> RTCRtpCodecParameters {
+    RTCRtpCodecParameters {
+        rtp_codec: RTCRtpCodec {
+            mime_type: MIME_TYPE_H264.to_owned(),
+            clock_rate: 90000,
+            channels: 0,
+            sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+                .to_owned(),
+            rtcp_feedback: vec![],
+        },
+        payload_type: 102,
+    }
+}
+
+/// Stage 0d: the signaling endpoint's happy path over real HTTP — a genuine
+/// webrtc-rs offer is answered with a non-empty SDP carrying a video
+/// m-line — plus the 400 gate for a malformed SDP on the same open tunnel.
+/// The full ICE/DTLS/media path from offer to decoded frames is the loopback
+/// test in `rtc_loopback.rs` (which runs the same [`cracamole_web::rtc::RtcSession::answer`]
+/// code and asserts the answer carries `m=video`); this test pins the
+/// endpoint's own contract: 200 + `{"sdp": ...}` with `m=video`, and 400 +
+/// the ApiError JSON shape for malformed SDP.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn web_webrtc_signaling_answers_a_real_offer() {
+    let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+        let dir = tempfile::tempdir().unwrap();
+        let shutdown = CancellationToken::new();
+        let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = backend.local_addr().unwrap();
+        tokio::spawn(guacd::serve(
+            backend,
+            Arc::new(guacd::Registry::new().with(CapsSpy)),
+            guacd::ServerConfig::default(),
+            shutdown.clone(),
+        ));
+        let service = app(dir.path(), address, shutdown.clone()).await;
+        let cookie = login(&service).await;
+        let (_, _, connection) = call(
+            &service,
+            "POST",
+            "/api/connections",
+            Some(draft()),
+            Some(&cookie),
+            "http://localhost",
+        )
+        .await;
+        let id = connection["id"].as_str().unwrap().to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let web = listener.local_addr().unwrap();
+        let serving = service.clone();
+        let stop = shutdown.clone();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                serving.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move { stop.cancelled().await })
+            .await
+            .unwrap();
+        });
+
+        // Open the `?webrtc=1` tunnel so the media entry — and thus
+        // signaling — exists.
+        let url = format!("ws://{web}/api/connections/{id}/tunnel?webrtc=1&width=320&height=240");
+        let mut request = url.as_str().into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("origin", format!("http://{web}").parse().unwrap());
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().unwrap());
+        request
+            .headers_mut()
+            .insert("sec-websocket-protocol", "guacamole".parse().unwrap());
+        let (socket, _response) = connect_async(request).await.unwrap();
+
+        let path = format!("/api/connections/{id}/webrtc");
+        let signal = |body: Value| {
+            call(
+                &service,
+                "POST",
+                &path,
+                Some(body),
+                Some(&cookie),
+                "http://localhost",
+            )
+        };
+
+        // 400: a malformed SDP on an authenticated, same-origin request
+        // against the open tunnel. The handler parses before building any
+        // peer connection, so nothing leaks; the body is the ApiError JSON
+        // shape (`{"error": ...}`).
+        let (status, _, body) = signal(json!({"sdp": "not-a-real-sdp"})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "SDP 無效");
+
+        // A genuine offer from a real webrtc-rs peer connection carrying a
+        // video transceiver.
+        let mut media_engine = MediaEngine::default();
+        media_engine
+            .register_codec(signaling_offer_codec(), RtpCodecKind::Video)
+            .unwrap();
+        let pc = PeerConnectionBuilder::new()
+            .with_media_engine(media_engine)
+            .with_handler(Arc::new(NoopHandler))
+            .with_udp_addrs(vec!["0.0.0.0:0".to_owned()])
+            .build()
+            .await
+            .unwrap();
+        let pc: Arc<dyn PeerConnection> = Arc::new(pc);
+        pc.add_transceiver_from_kind(RtpCodecKind::Video, None)
+            .await
+            .unwrap();
+        let offer = pc.create_offer(None).await.unwrap();
+
+        // 200: the endpoint answers the offer — a non-empty SDP with a
+        // video m-line, exactly the dispatch's criterion.
+        let (status, _, body) = signal(json!({"sdp": offer.sdp})).await;
+        assert_eq!(status, StatusCode::OK);
+        let answer = body["sdp"].as_str().unwrap();
+        assert!(!answer.is_empty(), "answer SDP is empty");
+        assert!(
+            answer.contains("m=video"),
+            "answer lacks a video m-line: {answer}"
+        );
+
+        let _ = pc.close().await;
+        drop(socket);
+        shutdown.cancel();
+        Ok::<(), String>(())
+    })
+    .await;
+
+    match outcome {
+        Err(_elapsed) => panic!("signaling test exceeded the 30s budget"),
+        Ok(result) => result.expect("signaling test failed"),
+    }
 }
 
 #[tokio::test]
@@ -1243,6 +2172,89 @@ async fn portable_uri_export_and_preview_reject_credentials() {
         .await
         .0,
         StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn web_tunnel_large_binary_frame_is_not_write_buffer_blocked() {
+    // A full-screen band easily exceeds the 128 KiB tungstenite write buffer.
+    // The bridge must deliver it as one binary message, not fail with
+    // WriteBufferFull or silently split/truncate it.
+    const BAND_BYTES: usize = 512 * 1024; // 512 KiB, well past 128 KiB
+    let dir = tempfile::tempdir().unwrap();
+    let shutdown = CancellationToken::new();
+    let backend = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = backend.local_addr().unwrap();
+    tokio::spawn(guacd::serve(
+        backend,
+        Arc::new(guacd::Registry::new().with(BigBand {
+            band_bytes: BAND_BYTES,
+        })),
+        guacd::ServerConfig::default(),
+        shutdown.clone(),
+    ));
+    let service = app(dir.path(), address, shutdown.clone()).await;
+    let cookie = login(&service).await;
+    let (_, _, connection) = call(
+        &service,
+        "POST",
+        "/api/connections",
+        Some(draft()),
+        Some(&cookie),
+        "http://localhost",
+    )
+    .await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web = listener.local_addr().unwrap();
+    let serving = service.clone();
+    let stop = shutdown.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            serving.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move { stop.cancelled().await })
+        .await
+        .unwrap();
+    });
+    let url = format!(
+        "ws://{web}/api/connections/{}/tunnel?binary=1&width=320&height=160",
+        connection["id"].as_str().unwrap()
+    );
+    let mut request = url.as_str().into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("origin", format!("http://{web}").parse().unwrap());
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "guacamole".parse().unwrap());
+    let (mut socket, _response) = connect_async(request).await.unwrap();
+
+    // Collect the first binary message; it must be the full oversized band.
+    let mut frame: Option<Vec<u8>> = None;
+    while frame.is_none() {
+        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("bridge must deliver the large frame within the timeout")
+            .unwrap()
+            .unwrap();
+        if let Message::Binary(payload) = message {
+            frame = Some(payload.to_vec());
+        }
+    }
+    let decoded = BinaryFrame::decode(&frame.unwrap()).unwrap();
+    assert_eq!(decoded.mime, Mime::Png);
+    assert_eq!(decoded.data.len(), 8 + BAND_BYTES);
+    assert_eq!(
+        &decoded.data[..8],
+        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+    );
+    assert!(
+        decoded.data[8..].iter().all(|&b| b == 0xCD),
+        "band payload must arrive intact"
     );
 }
 

@@ -180,6 +180,19 @@
   isolation: isolate; /* keeps Guacamole's negative-z canvas above the background */
 }
 
+/* The wrapper that holds the Guacamole display element. It fills the mount and
+   centers the display, so a scaled-down desktop (VNC/ARD, which cannot resize
+   server-side) is letterboxed and centered instead of left-aligned. RDP and the
+   terminals resize server-side and already fill the mount, so centering is a
+   no-op for them. */
+.display-host {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .terminal:focus-visible,
 .terminal-pane:focus-visible {
   outline-offset: -2px;
@@ -215,6 +228,22 @@
   border: 0;
   opacity: 0.01;
   resize: none;
+}
+
+/* WebRTC video (Phase 3 Stage 0e, D-15): the H.264 stream renders here once the
+   peer connection is ready, replacing the Guacamole canvas. Before the first
+   metadata it letterboxes inside the mount; afterwards the script lays it out
+   fitted to the mount (largest rectangle at or below 1:1 with the stream's
+   aspect, centered — letterboxed like the classic display element), and the
+   mount clips any overflow. */
+.terminal-video {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  background: var(--terminal-bg);
 }
 
 .statusbar {

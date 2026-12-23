@@ -177,7 +177,13 @@ location / {
 | `CRACAMOLE_SECURE_COOKIE` | 否 | `false` | Cookie 加 `Secure`（HTTPS 時啟用） |
 | `CRACAMOLE_TRUSTED_PROXIES` | 否 | 空 | 受信任代理 IP（逗號分隔） |
 | `CRACAMOLE_FONT_DIRS` | 否 | 系統字型路徑 | 額外 CJK 後備字型目錄 |
+| `CRACAMOLE_WEBRTC` | 否 | `1`（啟用） | WebRTC 媒體路徑開關；`0` 停用：瀏覽器不自動嘗試 H.264，直接走古典 JPEG/PNG 顯示路徑（server 端同時忽略 `?webrtc=1`，舊客戶端不會黑屏） |
+| `CRACAMOLE_TURN_URL` | 否 | 空 | TURN 中繼 URL，逗號分隔多個（例如 `turn:turn.example.com:3478?transport=udp`、`turns:turn.example.com:5349`）；每項必須以 `turn:`／`turns:` 開頭。設定後須一併提供帳號與密碼，否則啟動失敗 |
+| `CRACAMOLE_TURN_USER` | 否 | 空 | TURN 帳號（設定 `CRACAMOLE_TURN_URL` 時必填） |
+| `CRACAMOLE_TURN_CRED` | 否 | 空 | TURN 密碼（設定 `CRACAMOLE_TURN_URL` 時必填；只進 webrtc-rs ICE 設定，不寫入日誌、URL 或 Git） |
 | `LOG_LEVEL` | 否 | `info` | `error`／`warn`／`info`／`debug`／`trace` |
+
+WebRTC 媒體路徑（RDP／VNC 的 H.264）預設啟用，但 ICE host candidate 是伺服器位址；經只轉送 TCP/HTTPS 的 reverse proxy（NPM）從網際網路連線時，瀏覽器到不了該 candidate，需要 `CRACAMOLE_TURN_*` 設定的 TURN 中繼才能穿透。TURN 帳密有值而 URL 為空時只會記警告（TURN 停用）；URL 有值而帳密不全、或 URL 缺少 `turn:`／`turns:` scheme 時啟動失敗並指出變數名稱。
 
 ## Windows 桌面版
 
@@ -225,14 +231,14 @@ docker compose -p cracamole-e2e -f docker/compose.e2e.yml down -v
 - 使用遠端 Docker 主機：`scripts/e2e_remote.sh user@docker-host`；RDP 快速迴圈 `scripts/rdp_dev.sh`；VNC 互通 `scripts/vnc_dev.sh`；文字編碼 `scripts/text_dev.sh`。
 - 部分整合測試需要 `ssh-keygen`、`sh` 或 CJK 字型，缺少時會自動跳過；檢視結果請區分「通過」與「略過」。
 - 相容性：`web/vendor/` 為唯讀的上游 `guacamole-common-js`（`python scripts/vendor_guacamole.py` 重建）；C 版 guacd 參數差分測試見 `tests/oracle/`；模糊測試見 [`fuzz/`](fuzz/README.md)。
-- **VNC**：ARD 驗證以獨立實作向量與模擬伺服器交叉核對，**尚未在真實 macOS 驗證**；VNC 密碼、ZRLE 與縮放已對真實 TigerVNC 驗證。連 Mac 需開啟「系統設定 > 一般 > 共享 > 螢幕共享」，中文剪貼簿請將「剪貼簿文字編碼」設為 UTF-8。
+- **VNC**：ARD 驗證以獨立實作向量與模擬伺服器交叉核對，**尚未在真實 macOS 驗證**；VNC 密碼、ZRLE 與縮放已對真實 TigerVNC 驗證；Tight 編碼（Fill／Basic（含 Palette／Gradient 過濾器）／JPEG）依 Tight 規格 §1.7.6.7 實作並經 mock 伺服器完整管線單元測試，**實機互通尚未驗證**。連 Mac 需開啟「系統設定 > 一般 > 共享 > 螢幕共享」，中文剪貼簿請將「剪貼簿文字編碼」設為 UTF-8。
 - **文字編碼**：SSH／Telnet 預設 UTF-8，舊系統可手動選 Big5、GBK、Shift_JIS 等，不自動猜測；RDP 使用 Unicode，不受此設定影響。複雜文字塑形、雙向文字與實機 IME 尚未完整驗收。
 
 ## 範圍與路線
 
 | 類別 | 已實作 | 尚未納入 |
 |---|---|---|
-| 協定 | SSH、Telnet、RDP（NLA/TLS、動態縮放）、VNC（ARD、ZRLE/Hextile/CopyRect/Raw） | VNC Tight／遠端游標、Kubernetes、Serial、SFTP、RDP 音訊／磁碟機／RemoteApp |
+| 協定 | SSH、Telnet、RDP（NLA/TLS、動態縮放）、VNC（ARD、Tight/ZRLE/Hextile/CopyRect/Raw） | VNC 遠端游標／客戶端縮放、Kubernetes、Serial、SFTP、RDP 音訊／磁碟機／RemoteApp |
 | 管理 | 單一管理員、限流、同源檢查、受信任代理 | 多使用者、RBAC、OIDC／LDAP、靜態加密 |
 | 介面 | 亮暗主題、最大化畫面、覆蓋式連線庫、群組與常駐狀態、行動端輔助鍵 | 多分頁工作階段、錄影回放、共享連線 |
 

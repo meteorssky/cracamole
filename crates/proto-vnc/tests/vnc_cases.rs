@@ -68,6 +68,7 @@ async fn connect(port: u16, extra: &[(&str, &str)]) -> Rig {
                 shutdown_grace: Duration::from_millis(300),
                 ..Default::default()
             },
+            None,
         )
         .await
     });
@@ -266,7 +267,12 @@ async fn vnc_a_01_none_security_paints_a_raw_update() {
         let (pixel_format, encodings, request) = read_setup(&mut s).await;
         assert_eq!(&pixel_format[..8], &[0, 0, 0, 0, 32, 24, 0, 1]);
         assert_eq!(encodings[0], 2);
-        assert_eq!(&encodings[4..8], &16i32.to_be_bytes(), "ZRLE preferred");
+        assert_eq!(&encodings[4..8], &7i32.to_be_bytes(), "Tight preferred");
+        assert_eq!(
+            &encodings[8..12],
+            &proto_vnc::decode::ENC_TIGHT_JPEG_QLVL.to_be_bytes(),
+            "JPEG quality level advertised"
+        );
         assert_eq!(
             request,
             [3, 0, 0, 0, 0, 0, 0, 8, 0, 4],
@@ -704,6 +710,60 @@ async fn vnc_e_04_sixteen_bit_colour_is_requested_and_decoded() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn vnc_e_05_copyrect_is_replayed_as_a_copy_instruction() {
+    let (port, server) = mock(|mut s| async move {
+        open_none(&mut s, 32, 20).await;
+        read_setup(&mut s).await;
+        // Paint a clean 8x8 checkerboard source and let that flush finish.
+        let mut body = vec![];
+        for y in 0..8u16 {
+            for x in 0..8u16 {
+                let c = if (x + y) % 2 == 0 { RED } else { GREEN };
+                body.extend_from_slice(&px32(c));
+            }
+        }
+        s.write_all(&update(&[rect(0, 0, 8, 8, 0, &body)]))
+            .await
+            .unwrap();
+        // CopyRect from the (now clean) source: the flush must replay it as
+        // a single `copy` instruction instead of re-encoding the band.
+        let copy = rect(0, 12, 8, 8, 1, &[0, 0, 0, 0]); // source (0,0)
+        s.write_all(&update(&[copy])).await.unwrap();
+        read_client_message(&mut s).await;
+    })
+    .await;
+    let mut rig = connect(port, &[]).await;
+    // Drain the whole stream; the session ends when the mock closes.
+    let seen = rig.pump(5000).await;
+    let opcodes: Vec<_> = seen.iter().map(|i| i.opcode.as_str()).collect();
+    let copies: Vec<_> = seen.iter().filter(|i| i.opcode == "copy").collect();
+    assert_eq!(
+        copies.len(),
+        1,
+        "expected exactly one copy instruction in {opcodes:?}"
+    );
+    assert_eq!(
+        copies[0].args,
+        vec!["0", "0", "0", "8", "8", "14", "0", "0", "12"]
+    );
+    // The paint band is the only img; the copy added none.
+    assert_eq!(
+        seen.iter().filter(|i| i.opcode == "img").count(),
+        1,
+        "a safe CopyRect must not re-encode any band; got {opcodes:?}"
+    );
+    // The replayed client ends up pixel-identical to the server.
+    for y in 0..8usize {
+        for x in 0..8usize {
+            let expected = if (x + y) % 2 == 0 { RED } else { GREEN };
+            assert_eq!(rig.pixel(x, 12 + y), expected, "pixel ({}, {})", x, 12 + y);
+        }
+    }
+    assert_eq!(rig.pixel(0, 0), RED, "source region untouched");
+    server.await.unwrap();
+}
+
 // ---------------------------------------------------------------------------------------------
 // Hostile servers
 // ---------------------------------------------------------------------------------------------
@@ -746,7 +806,8 @@ async fn vnc_h_03_oversized_desktop_is_refused_before_allocating() {
 
 #[tokio::test]
 async fn vnc_h_04_unknown_encoding_and_message_types_are_refused() {
-    let (status, _) = hostile(update(&[rect(0, 0, 1, 1, 7, &[0u8; 4])]), 8, 8).await;
+    // Encoding 7 is Tight now, so a genuinely unknown encoding (9) must fail.
+    let (status, _) = hostile(update(&[rect(0, 0, 1, 1, 9, &[0u8; 4])]), 8, 8).await;
     assert_eq!(status, 0x0203);
     let (status, _) = hostile(vec![99], 8, 8).await;
     assert_eq!(status, 0x0203);
@@ -1027,4 +1088,63 @@ async fn vnc_l_02_missing_hostname_is_a_bad_request() {
     assert_eq!(plugin.name(), "vnc");
     assert!(plugin.arg_names().contains(&"clipboard-encoding"));
     assert!(!plugin.arg_names().contains(&"ignore-cert"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Frame pacing
+// ---------------------------------------------------------------------------------------------
+
+/// Frames must not each pay an ack round trip: a flush only carries a `sync`
+/// when the previous one is at least `SYNC_INTERVAL` (100 ms) old, and the lag
+/// valve is checked on that same cadence. The mock drives six 8x4 updates 30 ms
+/// apart in simulated time, so the six flushes span ~150 ms: the cadence admits
+/// exactly two syncs (at 0 ms and 120 ms), where the old per-frame loop sent
+/// six. Paused time makes the schedule exact instead of jitter-dependent.
+#[tokio::test(start_paused = true)]
+async fn vnc_p_01_sync_rides_a_cadence_not_every_frame() {
+    const UPDATES: usize = 6;
+    let (port, server) = mock(|mut s| async move {
+        open_none(&mut s, 8, 4).await;
+        read_setup(&mut s).await;
+        let body = px32(RED).repeat(32);
+        for i in 0..UPDATES {
+            if i > 0 {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            s.write_all(&update(&[rect(0, 0, 8, 4, 0, &body)]))
+                .await
+                .unwrap();
+        }
+        // The pull-based loop must still ask for the next update after every
+        // flush, incrementally and at the full desktop size.
+        for _ in 0..UPDATES {
+            let request = read_client_message(&mut s).await;
+            assert_eq!(request, [3, 1, 0, 0, 0, 0, 0, 8, 0, 4]);
+        }
+    })
+    .await;
+    let mut rig = connect(port, &[]).await;
+    let mut syncs = 0;
+    let mut ends = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while ends < UPDATES && tokio::time::Instant::now() < deadline {
+        for i in rig.pump(50).await {
+            match i.opcode.as_str() {
+                "sync" => syncs += 1,
+                "end" => ends += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(ends, UPDATES, "every update must be painted");
+    assert_eq!(
+        syncs, 2,
+        "six flushes 30ms apart share the 100ms cadence: syncs at 0ms and 120ms, not six"
+    );
+    assert_eq!(
+        rig.pixel(0, 0),
+        RED,
+        "the painted pixels must reach the client"
+    );
+    server.await.unwrap();
 }

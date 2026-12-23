@@ -1,7 +1,12 @@
-// The only module that touches the Guacamole client library. The rest of the app sees a Session.
+// Session adapter: assembles the Guacamole client and exposes a Session. The
+// rest of the app never sees Guacamole values. The binary-frame tunnel lives in
+// tunnel.js and the H.264 WebRTC media path (Phase 3 Stage 0e) in webrtc.js.
 import { MODIFIER_KEYSYMS } from './keys.js';
 import { classify } from './reasons.js';
 import { encodeClipboard, receiveClipboard, sendClipboard } from './text.js';
+import { createBinaryTunnel } from './tunnel.js';
+import { fitVideo, remotePoint } from './video-fit.js';
+import { startWebRTC } from './webrtc.js';
 
 const keyboards = new WeakMap(); // Guacamole.Keyboard cannot be detached, so one per mount element
 let libraryLoading = null;
@@ -48,16 +53,56 @@ function keyboardFor(element) {
  * @param {(state:'connecting'|'connected'|'closed', info?:object) => void} options.onState
  * @param {(text:string) => void} options.onClipboard
  * @param {(modifiers:{ctrl:boolean, alt:boolean}) => void} options.onModifiers
+ * @param {boolean} [options.webrtc=true]  attempt the H.264 WebRTC media path once
+ *     connected (RDP and VNC — the protocols with a media channel)
+ * @param {() => void} [options.onRetryWithoutWebrtc]  WebRTC failed; the caller reopens
+ *     the same connection with webrtc:false (the classic JPEG/PNG path)
  */
 export function createSession({ connection, mount, onState, onClipboard, onModifiers, onEscape,
-  onClipboardError = () => {} }) {
+  onClipboardError = () => {}, webrtc: webrtcEnabled = true, onRetryWithoutWebrtc }) {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const tunnel = new Guacamole.WebSocketTunnel(
+  // Image bands arrive as WebSocket binary messages (raw PNG/JPEG, no
+  // base64); the tunnel decodes each frame and hands it to drawBinaryFrame,
+  // which is wired to the display once the client exists. Control text
+  // (size, sync, clipboard) still flows through the Guacamole client.
+  let drawBinaryFrame = null;
+  const tunnel = createBinaryTunnel(
     scheme + '//' + location.host + '/api/connections/' + encodeURIComponent(connection.id) + '/tunnel',
+    frame => {
+      if (drawBinaryFrame)
+        drawBinaryFrame(frame);
+    },
   );
   const client = new Guacamole.Client(tunnel);
   const display = client.getDisplay();
+  drawBinaryFrame = frame => {
+    const layer = display.getDefaultLayer();
+    // Same COMP_OVER (0xE) channel mask the text path sets before each img.
+    display.setChannelMask(layer, Guacamole.Layer.OVER);
+    const blob = new Blob([frame.data], { type: frame.mimetype });
+    display.drawBlob(layer, frame.x, frame.y, blob);
+  };
+  // Scale the display to fit the mount, never enlarging past 1:1. VNC (and any
+  // protocol that keeps the server's framebuffer size) cannot resize the remote
+  // desktop server-side, so the client scales it down to fit the window; RDP and
+  // the terminals resize server-side and already match the window, so this is a
+  // no-op for them. The Guacamole Mouse handler divides by display.getScale(),
+  // so pointer coordinates stay correct while scaled.
+  const fitDisplay = () => {
+    const width = display.getWidth();
+    const height = display.getHeight();
+    if (!width || !height) return;
+    const scale = Math.min(
+      1,
+      mount.clientWidth / width,
+      mount.clientHeight / height,
+    );
+    display.scale(scale);
+  };
+  // Re-fit when the remote display changes size (server-side resize).
+  display.onresize = fitDisplay;
   const host = document.createElement('div');
+  host.className = 'display-host';
   host.append(display.getElement());
   mount.append(host);
   const mobileInput = document.createElement('textarea');
@@ -89,6 +134,15 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   let userInitiated = false;
   let wasConnected = false;
   let disposed = false;
+  let webrtc = null; // startWebRTC handle, only while the media path runs
+  let webrtcStarted = false; // one attempt per session; failure reopens without webrtc
+  // Phase 3 (D-15): the H.264 media path exists in proto-rdp and proto-vnc —
+  // the plugins that deliver encoded frames over the media channel. Other
+  // protocols keep the classic image path; opening them with `?webrtc=1`
+  // would negotiate a peer connection that never carries frames and then
+  // pointlessly reopen the session, so the attempt (and the tunnel parameter)
+  // stays limited to those protocols.
+  const mediaPath = webrtcEnabled && (connection.protocol === 'rdp' || connection.protocol === 'vnc');
 
   function setState(next, info) {
     if (disposed || state === 'closed') return;
@@ -209,6 +263,9 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     if (clientState === Guacamole.Client.State.CONNECTED) {
       wasConnected = true;
       setState('connected');
+      // Deferred out of the Guacamole state callback so a WebRTC failure (and
+      // the reopen it triggers) never runs inside it.
+      if (mediaPath) queueMicrotask(startWebRTCAttempt);
     } else if (clientState === Guacamole.Client.State.DISCONNECTED) {
       setState('closed', classify({ wasConnected, userInitiated, failure }));
     }
@@ -225,8 +282,76 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   };
   mouse.onmousedown = mouse.onmouseup = mouse.onmousemove = forwardMouse;
 
+  // Phase 3 Stage 0e: the H.264 media path. A `?webrtc=1` tunnel delivers
+  // encoded frames over the media channel only, so a failed negotiation must
+  // reopen the tunnel without webrtc; the caller does that via
+  // onRetryWithoutWebrtc, and the reopened session carries webrtc:false,
+  // which is what breaks the fallback loop.
+  function startWebRTCAttempt() {
+    if (disposed || state !== 'connected' || webrtcStarted) return;
+    webrtcStarted = true;
+    if (typeof RTCPeerConnection === 'undefined') {
+      // Browser without WebRTC: the tunnel already carries `?webrtc=1`, whose
+      // media-only mode would leave the canvas blank — reopen without it.
+      onRetryWithoutWebrtc?.();
+      return;
+    }
+    webrtc = startWebRTC({
+      connectionId: connection.id,
+      mount,
+      onReady: video => {
+        if (disposed || state !== 'connected') {
+          stopWebRTC();
+          return;
+        }
+        // The video replaces the canvas as the visual; the canvas host is
+        // hidden (it receives no image frames in `?webrtc=1` mode anyway).
+        host.hidden = true;
+        // Mouse events must keep flowing through the Guacamole client, so bind
+        // a second Mouse to the video; the one on the hidden display element
+        // simply stops receiving events. Keyboard focus stays on the mount.
+        // The video element's box is the fitted rectangle (video-view.js lays
+        // it out), so Guacamole.Mouse's element-local coordinates map onto remote
+        // desktop coordinates by dividing by the current fit scale: VNC keeps
+        // the server's fixed resolution and is often scaled down (a 2560x1440
+        // desktop in a smaller window), while an RDP stream that matches the
+        // window fits at ~1:1 and is unaffected.
+        const videoMouse = new Guacamole.Mouse(video);
+        const forwardVideoMouse = mouseState => {
+          const geometry = fitVideo(
+            video.videoWidth,
+            video.videoHeight,
+            mount.clientWidth,
+            mount.clientHeight,
+          );
+          const point = remotePoint(mouseState.x, mouseState.y, geometry);
+          mouseState.x = point.x;
+          mouseState.y = point.y;
+          forwardMouse(mouseState);
+        };
+        videoMouse.onmousedown = videoMouse.onmouseup = videoMouse.onmousemove =
+          forwardVideoMouse;
+      },
+      onFail: () => {
+        if (disposed) return;
+        stopWebRTC();
+        onRetryWithoutWebrtc?.();
+      },
+    });
+  }
+
+  function stopWebRTC() {
+    if (webrtc) {
+      webrtc.stop();
+      webrtc = null;
+    }
+  }
+
   const resizeObserver = new ResizeObserver(() => {
-    if (state === 'connected') client.sendSize(Math.max(1, mount.clientWidth), Math.max(1, mount.clientHeight));
+    if (state === 'connected') {
+      client.sendSize(Math.max(1, mount.clientWidth), Math.max(1, mount.clientHeight));
+      fitDisplay();
+    }
   });
   resizeObserver.observe(mount);
   const onFocusOut = event => {
@@ -318,14 +443,20 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
       keyboard.onkeydown = null;
       keyboard.onkeyup = null;
       keyboard.reset();
+      stopWebRTC();
       client.disconnect();
       host.remove();
     },
   };
 
-  client.connect(
-    new URLSearchParams({ width: mount.clientWidth, height: mount.clientHeight, dpi: 96 }).toString(),
-  );
+  const connectParams = new URLSearchParams({
+    width: mount.clientWidth,
+    height: mount.clientHeight,
+    dpi: 96,
+    binary: 1,
+  });
+  if (mediaPath) connectParams.set('webrtc', '1');
+  client.connect(connectParams.toString());
   onState('connecting');
   return session;
 }

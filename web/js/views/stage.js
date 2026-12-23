@@ -4,6 +4,8 @@ import { identityText, inspectIdentity, saveIdentity } from './trust.js';
 import { endpoint, identityKind, protocolLabel } from '../util/protocols.js';
 import { createSession, loadGuacamole } from '../session/guac.js';
 import { CTRL_ALT_DEL, KEYS } from '../session/keys.js';
+import { resolveWebrtcEnabled } from '../session/webrtc-gate.js';
+import { state as appState } from '../state.js';
 import { toast } from '../ui/toast.js';
 import { confirmAction } from '../ui/dialog.js';
 import { setChromeCollapsed, setDrawerOpen, setDrawerOverlay } from './drawer.js';
@@ -261,7 +263,7 @@ function show(record) {
   onSessionState(record, record.state);
 }
 
-export async function openSession(connection) {
+export async function openSession(connection, { webrtc } = {}) {
   const existing = sessions.get(connection.id);
   if (current && current === existing && current.state === 'connected') {
     setDrawerOpen(false);
@@ -296,10 +298,10 @@ export async function openSession(connection) {
   }
   detach();
   if (sessions.has(connection.id)) destroy(sessions.get(connection.id));
-  await start(connection);
+  await start(connection, { webrtc });
 }
 
-async function start(connection) {
+async function start(connection, { webrtc } = {}) {
   const pane = el('div', { class: 'terminal-pane', tabindex: '-1' });
   $('terminal').append(pane);
   const record = {
@@ -327,9 +329,14 @@ async function start(connection) {
     return;
   }
   if (sessions.get(connection.id) !== record) return;
+  // The server-side switch (CRACAMOLE_WEBRTC) is a hard gate; the per-session
+  // request can only narrow it. The fallback reopen passes `false`.
+  const webrtcEnabled = resolveWebrtcEnabled(webrtc, appState.get('webrtcEnabled'));
   record.session = createSession({
     connection,
     mount: pane,
+    webrtc: webrtcEnabled,
+    onRetryWithoutWebrtc: () => retryWithoutWebrtc(record),
     onState: (state, info) => onSessionState(record, state, info),
     onClipboard: text => {
       record.clipboard = text;
@@ -347,6 +354,16 @@ async function start(connection) {
   });
   if (current !== record) return;
   if (window.matchMedia('(pointer: coarse)').matches) setKeybarVisible(true);
+}
+
+// WebRTC negotiation failed: reopen the same connection on the classic display
+// path. The reopen carries webrtc:false, so the fallback cannot loop.
+function retryWithoutWebrtc(record) {
+  if (sessions.get(record.connection.id) !== record) return;
+  const wasCurrent = current === record;
+  if (current === record) current = null;
+  destroy(record);
+  if (wasCurrent) openSession(record.connection, { webrtc: false });
 }
 
 export function closeSession({ fromHistory = false } = {}) {

@@ -513,7 +513,7 @@ async fn tel_l_09_auto_login_password_not_locally_echoed_while_manual_input_echo
             HANDSHAKE_TIMEOUT,
         )
         .await?;
-        run_session(reader, w, hs, plugin, SessionConfig::default()).await
+        run_session(reader, w, hs, plugin, SessionConfig::default(), None).await
     });
 
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
