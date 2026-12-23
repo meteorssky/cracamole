@@ -407,6 +407,8 @@ export function initEditor({ saved }) {
     saveAndConnect();
   });
   dialog.addEventListener('close', () => {
+    // The event is queued: when the editor was reopened meanwhile, keep the new contents.
+    if (dialog.open) return;
     editing = null;
     cloneSource = null;
     connectAfterSave = false;
