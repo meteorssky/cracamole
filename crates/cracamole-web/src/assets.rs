@@ -114,6 +114,11 @@ pub static ASSETS: &[Asset] = &[
         CSS,
         "css/components/banner.css"
     ),
+    asset!(
+        "css/components/health.css",
+        CSS,
+        "css/components/health.css"
+    ),
     asset!("js/main.js", JS, "js/main.js"),
     asset!("js/api.js", JS, "js/api.js"),
     asset!("js/state.js", JS, "js/state.js"),
@@ -134,6 +139,7 @@ pub static ASSETS: &[Asset] = &[
     asset!("js/session/keys.js", JS, "js/session/keys.js"),
     asset!("js/session/reasons.js", JS, "js/session/reasons.js"),
     asset!("js/session/stats.js", JS, "js/session/stats.js"),
+    asset!("js/session/health.js", JS, "js/session/health.js"),
     asset!("js/views/drawer.js", JS, "js/views/drawer.js"),
     asset!("js/views/login.js", JS, "js/views/login.js"),
     asset!("js/views/library.js", JS, "js/views/library.js"),
@@ -152,6 +158,7 @@ pub static ASSETS: &[Asset] = &[
     ),
     asset!("js/views/stage.js", JS, "js/views/stage.js"),
     asset!("js/views/stats.js", JS, "js/views/stats.js"),
+    asset!("js/views/health.js", JS, "js/views/health.js"),
     asset!("js/views/trust.js", JS, "js/views/trust.js"),
     asset!("js/views/logs.js", JS, "js/views/logs.js"),
     asset!("vendor/guacamole.js", JS, "vendor/guacamole.js"),

@@ -1,0 +1,41 @@
+/* Connection warning: floats over the top of the stage and never resizes the remote display. */
+.health {
+  position: absolute;
+  inset-block-start: var(--space-3);
+  inset-inline: var(--space-3);
+  z-index: 17; /* above the info panel, below the status bar */
+  display: flex;
+  justify-content: center;
+  pointer-events: none; /* only the box itself covers the remote desktop */
+}
+
+/* The top edge is taken by the info panel or the floating controls: move above the status bar. */
+.chrome-pill:not([hidden]) ~ .health,
+.stats:not([hidden]) ~ .health {
+  inset-block: auto calc(var(--statusbar-h) + env(safe-area-inset-bottom, 0px) + var(--space-3));
+}
+
+.health__box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  max-inline-size: 44rem;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-raised);
+  color: var(--text);
+  border: 1px solid var(--text-warning);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
+  font-size: var(--text-sm);
+  pointer-events: auto;
+}
+
+.health__title {
+  color: var(--text-warning);
+}
+
+.health__detail {
+  flex: 1 1 16rem;
+  margin: 0;
+}
