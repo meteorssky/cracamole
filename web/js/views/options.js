@@ -17,7 +17,10 @@ function fieldNode(field) {
   const errorId = 'error-' + field.name;
   const describedBy = [field.hint ? hintId : null, errorId].filter(Boolean).join(' ');
   if (field.type === 'checkbox') {
-    return el('label', { class: 'check' }, el('input', { id, name: field.name, type: 'checkbox' }), el('span', {}, field.label));
+    const input = el('input', { id, name: field.name, type: 'checkbox', 'aria-describedby': field.hint ? hintId : null });
+    const check = el('label', { class: 'check' }, input, el('span', {}, field.label));
+    if (!field.hint) return check;
+    return el('div', { class: 'field' }, check, el('p', { class: 'field__hint', id: hintId }, field.hint));
   }
   const control =
     field.type === 'select'

@@ -203,6 +203,22 @@ WebRTC 媒體路徑（RDP／VNC 的 H.264）預設停用，設 `CRACAMOLE_WEBRTC
 - **驗收狀態**：自動化測試涵蓋本機 Telnet／SSH／RDP fixture 與最小 RFB 伺服器；實機可見畫面、實體輸入、輸入法、高 DPI 與真實 Windows／xrdp 服務**尚待驗收**。
 - 設計準則詳見 [`web/GUIDELINES.md`](web/GUIDELINES.md) §5.1、§11、§12。
 
+## SSH 主機系統資訊
+
+選用功能，僅支援 Linux SSH 主機，**預設關閉**。在連線編輯的「SSH 連線選項」勾選「顯示主機資訊（僅 Linux）」（參數 `enable-system-info=true`），連線後從「更多」選單的「主機資訊」開啟面板；面板開啟時，伺服器會在同一條 SSH 連線上另開一個 exec 通道取樣，關閉面板即關閉通道。Windows 桌面版不提供此功能。
+
+- 內容：主機名稱、作業系統、核心版本與架構、開機時間、負載、CPU 使用率與數量、記憶體、swap、網路速率（排除 `lo`，最多 16 個介面）與本機檔案系統用量（最多 20 筆）。檔案系統一律先列 `/`，其他項目排除虛擬來源（`tmpfs`、`devtmpfs`、`udev`、`none`、`rootfs`、`shm`、`overlay`、`/dev/loop*` 等），同一來源裝置重複掛載（bind mount、容器）只列第一筆；ZFS 各資料集來源不同，分別列出。CPU 使用率與網路速率需要兩次取樣，第一次顯示為無資料。
+- 節奏：開啟後立即取樣，約 1 秒後第二次，之後每 5 秒。
+- 遠端指令是一行 `exec sh -c '…'`，只讀 `/proc`、`os-release` 並執行 `uname`、`cat`、`grep`、`df`；不寫暫存檔、不使用 `ps`、不讀任何命令列。`df` 只列本機檔案系統（`df -l`；BusyBox 依 `/proc/mounts` 的本機類型篩選），可用時加上 3 秒 `timeout`。若 `df` 仍然卡住，10 秒後先送出其他欄位（檔案系統為無資料），改開新通道並略過 `df`；已卡住的遠端 `df` 行程要等它自行返回才結束。
+- 失敗時面板顯示原因（不支援／被拒絕／逾時／失敗），不自動重試；關閉再開啟面板才重試。開通道、exec 回覆與每次取樣各有 10 秒逾時，單次輸出上限 256 KiB。失敗不影響終端機。
+
+啟用前請注意：
+
+- **強制指令金鑰**：`authorized_keys` 的 `command="…"`（或 `ForceCommand`）會對第二個通道**再執行一次**。若該指令有副作用（啟動備份、發送通知等），不要啟用此功能。
+- **MaxSessions**：第二個通道佔用一個 session。`sshd_config` 的 `MaxSessions 1` 或類似限制會使面板顯示「被拒絕」。
+- **稽核紀錄**：遠端的 SSH 紀錄、auditd 與指令稽核會看到額外的 exec 通道與週期性執行的指令；`df` 卡住時或重新開啟面板時會再出現一次 exec。
+- 採集內容不寫入本系統日誌，但遠端資料不可信：主機可以回報任意數值。
+
 ## 安全邊界
 
 1. **驗證與 Session**：密碼由環境變數提供、無預設值、至少 12 字元；Argon2id 雜湊（併發受限）；登入依 IP 限流（60 秒 10 次，超限 `429`）；Cookie 為 `HttpOnly; SameSite=Strict`、8 小時、存於記憶體；狀態變更 API 與 WebSocket 升級強制同源檢查；登出、到期或收到 `SIGTERM`／`SIGINT` 時立即中止該 Session 的所有 tunnel 與探測。

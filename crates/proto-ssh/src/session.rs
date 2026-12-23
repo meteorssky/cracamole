@@ -3,7 +3,7 @@ use crate::keys::{load_private_key, KeyError};
 use crate::prompt::Prompter;
 use crate::settings::{SshSettings, SYSTEM_KNOWN_HOSTS};
 use guac_protocol::Status;
-use guac_session::{connect_tcp, Params, SessionCtx, SessionError};
+use guac_session::{connect_tcp, Params, SessionCtx, SessionError, SessionTx};
 use guac_terminal::{run_terminal, RemoteCmd, RemoteIo, TerminalConfig, TextEncoding};
 use russh::client::{self, KeyboardInteractiveAuthResponse};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyBase64};
@@ -262,6 +262,7 @@ async fn ssh_task(
     encoding: TextEncoding,
     to_term: mpsc::Sender<Vec<u8>>,
     cmd_rx: mpsc::Receiver<RemoteCmd>,
+    monitor: Option<SessionTx>,
 ) -> Result<(), SessionError> {
     let mut io = Io {
         prompter: Prompter::new(to_term.clone(), cmd_rx),
@@ -480,6 +481,14 @@ async fn ssh_task(
         }
     }
 
+    // ---- system information ----
+    // Aborted when this task ends or is itself aborted.
+    let handle = Arc::new(handle);
+    let mut collector = tokio::task::JoinSet::new();
+    if let Some(tx) = monitor {
+        collector.spawn(crate::collector::run(handle.clone(), tx));
+    }
+
     // ---- pump ----
     let (_, mut cmd_rx, _) = io.prompter.into_parts();
     loop {
@@ -518,6 +527,7 @@ async fn ssh_task(
             }
         }
     }
+    collector.shutdown().await;
     for decoder in [&mut stdout, &mut stderr] {
         let tail = decoder.decode(&[], true)?;
         if !tail.is_empty() {
@@ -544,7 +554,10 @@ pub async fn run_ssh(
     cfg.options.backspace = settings.backspace;
 
     let tx = ctx.tx.clone();
-    let mut io = tokio::spawn(ssh_task(settings, encoding, to_term, cmd_rx));
+    // A second channel only when both the connection and the client asked for it: a forced
+    // command in authorized_keys runs again for every exec.
+    let monitor = (params.get_bool("enable-system-info") && tx.caps().sysinfo).then(|| tx.clone());
+    let mut io = tokio::spawn(ssh_task(settings, encoding, to_term, cmd_rx, monitor));
     let mut term = Box::pin(run_terminal(
         ctx,
         cfg,

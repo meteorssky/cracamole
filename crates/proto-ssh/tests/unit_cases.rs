@@ -97,8 +97,12 @@ fn ssh_p_06_unsupported_features_warn() {
 
 #[test]
 fn ssh_p_07_args_shape() {
-    assert_eq!(ARGS.len(), 46);
-    assert_eq!(ARGS.last(), Some(&"character-encoding"));
+    assert_eq!(ARGS.len(), 47);
+    assert_eq!(
+        &ARGS[45..],
+        ["character-encoding", "enable-system-info"],
+        "Rust extensions stay appended after the C parameters"
+    );
     assert_eq!(
         &ARGS[..8],
         [
@@ -166,7 +170,7 @@ fn ssh_p_08_args_equal_c_source_if_available() {
     }
     assert_eq!(
         names,
-        ARGS[..ARGS.len() - 1]
+        ARGS[..ARGS.len() - 2]
             .iter()
             .map(|s| s.to_string())
             .collect::<Vec<_>>()

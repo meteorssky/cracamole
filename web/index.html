@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="/assets/css/components/toast.css">
   <link rel="stylesheet" href="/assets/css/components/keybar.css">
   <link rel="stylesheet" href="/assets/css/components/banner.css">
+  <link rel="stylesheet" href="/assets/css/components/sysinfo.css">
   <script type="module" src="/assets/js/main.js"></script>
 </head>
 <body>
@@ -118,6 +119,14 @@
           </svg>
           <p class="stats__note">延遲為瀏覽器到 cracamole 服務的往返時間，不含服務到遠端主機的路徑。</p>
         </section>
+        <section id="sysinfo-panel" class="sysinfo" role="region" aria-label="主機資訊" tabindex="0" hidden>
+          <header class="sysinfo__head">
+            <strong>主機資訊</strong>
+            <button id="close-sysinfo" class="btn btn--quiet btn--icon" type="button" aria-label="關閉主機資訊">✕</button>
+          </header>
+          <p id="sysinfo-status" role="status"></p>
+          <div id="sysinfo-content"></div>
+        </section>
         <div id="terminal" class="terminal" tabindex="0" role="group" aria-label="遠端終端機">
           <div id="terminal-placeholder" class="empty">
             <img class="brand__hero" src="/assets/logo-emblem.png" alt="" width="64" height="64">
@@ -208,6 +217,7 @@
         <div id="toolbar-menu" class="statusbar__menu" role="menu" aria-label="更多" hidden>
           <div id="menu-connection" class="statusbar__section" role="group" aria-label="連線工具" hidden>
             <button id="toggle-stats" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="stats-panel" disabled>連線資訊</button>
+            <button id="toggle-sysinfo" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="sysinfo-panel" hidden disabled>主機資訊</button>
             <button id="toggle-keybar" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="keybar" disabled>輔助鍵</button>
             <button id="send-cad" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" hidden>Ctrl+Alt+Del</button>
             <button id="collapse-chrome" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" aria-expanded="true" disabled>最大畫面</button>
