@@ -6,7 +6,7 @@ use bytes::Bytes;
 use guac_display::{Display, FlushItem};
 use guac_protocol::{BinaryFrame, Instruction, Status};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
@@ -48,6 +48,8 @@ pub enum InputEvent {
 struct SyncState {
     start: Instant,
     sent: AtomicU64,
+    /// Timestamp carried by the most recent `sync`; see [`SessionTx::sync`].
+    last_ts: Mutex<u64>,
     acked: watch::Sender<u64>,
 }
 
@@ -189,8 +191,20 @@ impl SessionTx {
     }
 
     /// Emit a `sync` frame boundary and remember it for lag accounting.
+    ///
+    /// Timestamps are strictly increasing and never 0: guacamole.js answers a
+    /// `sync` only when its timestamp differs from the previous one (initially
+    /// 0). Two syncs within one millisecond (idle heartbeat next to a frame)
+    /// would otherwise get a single answer, and since [`SessionTx::wait_lag`]
+    /// counts answers, each such loss would permanently shrink the in-flight
+    /// allowance until every sync stalls for `LAG_GIVE_UP`.
     pub async fn sync(&self) -> Result<(), SessionError> {
-        let ts = self.sync.start.elapsed().as_millis().to_string();
+        let now = self.sync.start.elapsed().as_millis() as u64;
+        let ts = {
+            let mut last = self.sync.last_ts.lock().unwrap_or_else(|e| e.into_inner());
+            *last = now.max(*last + 1);
+            last.to_string()
+        };
         self.sync.sent.fetch_add(1, Ordering::SeqCst);
         self.send(Instruction::new("sync", [ts])).await
     }
@@ -384,6 +398,7 @@ where
     let sync = Arc::new(SyncState {
         start: Instant::now(),
         sent: AtomicU64::new(0),
+        last_ts: Mutex::new(0),
         acked: ack_tx,
     });
 
