@@ -33,6 +33,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+在 Windows 上執行 cargo 一律沿用使用者的系統設定（`~/.cargo/config.toml` 的 `target-dir`／`build-dir`），不得以環境變數、`--target-dir` 或 `--config` 覆蓋；需要跑多組 cargo 指令時依序執行，不並行。
+
 依改動範圍執行必要檢查，純文件修改不必重跑產品測試。Docker／瀏覽器流程見 README；E2E 只使用 Rust 應用與 sshd／telnetd fixture。涉及顯示、tunnel 或關機的修改須保留以下驗證：
 
 - 驗證瀏覽器合成後的實際終端機截圖，不能只讀 canvas backing buffer；維持終端機 stacking context，避免負 z-index canvas 被背景遮蔽。
