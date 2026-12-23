@@ -147,7 +147,9 @@ for (const protocol of ['ssh', 'telnet']) {
       });
       expect(update.ok()).toBe(true);
       await connect();
-      expect(await show([...Buffer.from(text, 'utf8')])).toEqual(actual);
+      const utf8 = await show([...Buffer.from(text, 'utf8')]);
+      await info.attach('utf8-composited-screen', { body: utf8, contentType: 'image/png' });
+      expect(utf8).toEqual(actual);
       await page.request.delete(`api/connections/${saved.id}`, { headers });
     });
   }

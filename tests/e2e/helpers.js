@@ -75,7 +75,14 @@ async function loginWithForm(page) {
   const loginForm = page.locator('#login-form');
   await loginForm.getByLabel('管理員帳號').fill('admin');
   await loginForm.getByLabel('密碼', { exact: true }).fill(PASSWORD);
-  await page.getByRole('button', { name: '登入', exact: true }).click();
+  // Tests that sign out log in again; a run of them can pass the limit. The window is a fixed
+  // 60 s from the first attempt, so wait it out once instead of failing the test.
+  for (let attempt = 0; ; attempt += 1) {
+    const response = page.waitForResponse(r => r.url().endsWith('/api/login') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: '登入', exact: true }).click();
+    if ((await response).status() !== 429 || attempt >= 1) break;
+    await page.waitForTimeout(61000);
+  }
   await expect(page.locator('#workspace')).toBeVisible();
 }
 
@@ -94,8 +101,18 @@ async function login(page, { fresh = false } = {}) {
 }
 
 // Number of "inked" (bright) pixels in the terminal, or in `clip` (a page-coordinate rectangle).
+// The status bar floats over the bottom of the stage, so a plain element screenshot of #terminal
+// would count its buttons as remote output; stop the default area at the bar's top edge.
+async function terminalClip(page) {
+  const box = await page.locator('#terminal').boundingBox();
+  const bar = page.locator('#statusbar');
+  const barBox = (await bar.isVisible()) ? await bar.boundingBox() : null;
+  const bottom = barBox ? Math.min(box.y + box.height, barBox.y) : box.y + box.height;
+  return { x: box.x, y: box.y, width: box.width, height: Math.max(1, bottom - box.y) };
+}
+
 async function visibleInk(page, clip) {
-  const screenshot = await (clip ? page.screenshot({ clip }) : page.locator('#terminal').screenshot());
+  const screenshot = await page.screenshot({ clip: clip || await terminalClip(page) });
   return page.evaluate(async encoded => {
     const image = new Image();
     image.src = 'data:image/png;base64,' + encoded;
