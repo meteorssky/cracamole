@@ -5,7 +5,7 @@ import socket
 from pathlib import Path
 
 
-def instruction(text):
+def instruction(text, max_length=8192):
     """Return (elements, consumed characters), or None for a partial instruction."""
     elements = []
     pos = 0
@@ -17,7 +17,7 @@ def instruction(text):
         if not length.isascii() or not length.isdecimal():
             raise ValueError("invalid length")
         count = int(length)
-        if count > 8192 or len(elements) >= 128:
+        if count > max_length or len(elements) >= 128:
             raise ValueError("protocol limit exceeded")
         end = dot + 1 + count
         if len(text) <= end:
