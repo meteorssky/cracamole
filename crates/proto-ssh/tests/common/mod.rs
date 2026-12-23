@@ -303,13 +303,14 @@ pub fn host_key() -> PrivateKey {
 pub async fn start_server(beh: Behaviour) -> TestServer {
     let host_key = host_key();
     let methods = MethodSet::from(&beh.methods[..]);
-    // russh 0.67 marks Config #[non_exhaustive]; start from the default and set fields.
-    let mut config = server::Config::default();
-    config.keys = vec![host_key.clone()];
-    config.methods = methods;
-    config.auth_rejection_time = Duration::from_millis(5);
-    config.auth_rejection_time_initial = Some(Duration::from_millis(0));
-    config.inactivity_timeout = Some(Duration::from_secs(60));
+    let config = server::Config {
+        keys: vec![host_key.clone()],
+        methods,
+        auth_rejection_time: Duration::from_millis(5),
+        auth_rejection_time_initial: Some(Duration::from_millis(0)),
+        inactivity_timeout: Some(Duration::from_secs(60)),
+        ..Default::default()
+    };
     let rec = Arc::new(Mutex::new(Recorded::default()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
