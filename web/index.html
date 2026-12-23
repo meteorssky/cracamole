@@ -149,26 +149,27 @@
             </div>
           </div>
         </div>
-        <section id="clipboard-panel" class="clipboard" hidden>
-          <div class="field">
-            <label class="field__label" for="clipboard-text">剪貼簿內容</label>
-            <textarea class="input" id="clipboard-text" rows="3" spellcheck="false"></textarea>
-          </div>
-          <div class="clipboard__actions">
-            <button id="paste-clipboard" class="btn btn--primary btn--small" type="button">貼上到終端機</button>
-            <button id="copy-clipboard" class="btn btn--small" type="button">複製內容</button>
-          </div>
-        </section>
+        <div class="stage__dock">
+          <section id="clipboard-panel" class="clipboard" hidden>
+            <div class="field">
+              <label class="field__label" for="clipboard-text">剪貼簿內容</label>
+              <textarea class="input" id="clipboard-text" rows="3" spellcheck="false"></textarea>
+            </div>
+            <div class="clipboard__actions">
+              <button id="paste-clipboard" class="btn btn--primary btn--small" type="button">貼上到終端機</button>
+              <button id="copy-clipboard" class="btn btn--small" type="button">複製內容</button>
+            </div>
+          </section>
+        </div>
         <div id="keybar" class="keybar" role="toolbar" aria-label="輔助按鍵" hidden></div>
       </main>
     </div>
 
     <footer id="statusbar" class="statusbar">
-      <button id="toggle-library" class="btn btn--small" type="button" aria-controls="library" aria-expanded="true" aria-label="收合連線庫">
-        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        <span>連線庫</span>
+      <button id="toggle-library" class="btn btn--small" type="button" aria-controls="library" aria-expanded="true" aria-label="收合連線庫" title="連線庫">
+        <svg class="statusbar__icon statusbar__icon--always" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <span class="statusbar__label">連線庫</span>
       </button>
-      <button id="back-to-menu" class="btn btn--small" type="button" hidden>← 返回選單</button>
       <span class="statusbar__state">
         <span id="status-dot" class="dot" data-state="idle" aria-hidden="true"></span>
         <span id="terminal-status" role="status">未連線</span>
@@ -178,27 +179,59 @@
         <strong id="terminal-name">準備連線</strong>
         <span id="status-meta" class="session-chip__meta"></span>
       </div>
-      <nav id="recent-connections" class="recent-connections" aria-label="最近連線" hidden></nav>
       <span class="statusbar__spacer"></span>
-      <div class="statusbar__actions">
-        <button id="quick-paste" class="btn btn--quiet btn--small" type="button" disabled>貼上本機剪貼簿</button>
-        <button id="toggle-clipboard" class="btn btn--quiet btn--small" type="button" aria-expanded="false" aria-controls="clipboard-panel" disabled>剪貼簿</button>
-        <button id="toggle-stats" class="btn btn--quiet btn--small" type="button" aria-pressed="false" aria-controls="stats-panel" disabled>連線資訊</button>
-        <button id="toggle-keybar" class="btn btn--quiet btn--small" type="button" aria-pressed="false" aria-controls="keybar" disabled>輔助鍵</button>
-        <button id="send-cad" class="btn btn--quiet btn--small" type="button" hidden>Ctrl+Alt+Del</button>
-        <button id="collapse-chrome" class="btn btn--quiet btn--small" type="button" aria-expanded="true" disabled>最大畫面</button>
-        <button id="toggle-fullscreen" class="btn btn--quiet btn--small" type="button" aria-pressed="false">全螢幕</button>
-        <button id="open-logs" class="btn btn--quiet btn--small" type="button">系統日誌</button>
-        <select id="keep-sessions" class="input statusbar__select" aria-label="切換主機時保持連線"
-          title="切換主機時保持其他連線；每條連線都會占用瀏覽器與伺服器資源">
-          <option value="1">切換即中斷</option>
-          <option value="3">保持最多 3 條</option>
-          <option value="5">保持最多 5 條</option>
-          <option value="8">保持最多 8 條</option>
-        </select>
-        <button id="disconnect" class="btn btn--small" type="button" disabled>中斷連線</button>
-        <button id="theme-toggle" class="btn btn--quiet btn--small" type="button">淺色主題</button>
-        <button id="logout" class="btn btn--quiet btn--small" type="button">登出</button>
+      <div id="toolbar-session" class="statusbar__session" role="group" aria-label="目前連線" hidden>
+        <div id="paste-group" class="statusbar__split" hidden>
+          <button id="quick-paste" class="btn btn--small" type="button" aria-label="貼上本機剪貼簿" title="貼上本機剪貼簿" disabled>
+            <svg class="statusbar__icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H6v17h12V4h-3M9 3h6v4H9zM12 10v7M9 14l3 3 3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="statusbar__label">貼上</span>
+          </button>
+          <button id="toggle-clipboard" class="btn btn--small" type="button" aria-label="剪貼簿" title="剪貼簿" aria-expanded="false" aria-controls="clipboard-panel" disabled>
+            <span class="statusbar__label">剪貼簿</span>
+            <span aria-hidden="true">▾</span>
+          </button>
+        </div>
+        <button id="toggle-fullscreen" class="btn btn--quiet btn--small" type="button" aria-pressed="false" title="全螢幕">
+          <svg class="statusbar__icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="statusbar__label">全螢幕</span>
+        </button>
+        <button id="disconnect" class="btn btn--quiet btn--small" type="button" title="中斷連線" disabled>
+          <svg class="statusbar__icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M7 6a8 8 0 1 0 10 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="statusbar__label">中斷連線</span>
+        </button>
+      </div>
+      <div class="statusbar__more">
+        <button id="toolbar-more" class="btn btn--quiet btn--small" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="toolbar-menu" aria-label="更多" title="更多">
+          <span aria-hidden="true">⋯</span>
+          <span class="statusbar__label">更多</span>
+        </button>
+        <div id="toolbar-menu" class="statusbar__menu" role="menu" aria-label="更多" hidden>
+          <div id="menu-connection" class="statusbar__section" role="group" aria-label="連線工具" hidden>
+            <button id="toggle-stats" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="stats-panel" disabled>連線資訊</button>
+            <button id="toggle-keybar" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="keybar" disabled>輔助鍵</button>
+            <button id="send-cad" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" hidden>Ctrl+Alt+Del</button>
+            <button id="collapse-chrome" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" aria-expanded="true" disabled>最大畫面</button>
+          </div>
+          <div id="menu-session" class="statusbar__section" role="group" aria-label="工作階段" hidden>
+            <button id="back-to-menu" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" hidden>← 返回選單</button>
+          </div>
+          <div id="recent-connections" class="statusbar__section recent-connections" role="group" aria-label="最近連線" hidden></div>
+          <div class="statusbar__separator" role="separator"></div>
+          <div id="keep-sessions" class="statusbar__section" role="group" aria-label="切換主機時保持連線"
+            title="切換主機時保持其他連線；每條連線都會占用瀏覽器與伺服器資源">
+            <span class="statusbar__heading" aria-hidden="true">保持連線上限</span>
+            <button id="keep-1" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemradio" tabindex="-1" data-keep="1" aria-checked="true">切換即中斷</button>
+            <button id="keep-3" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemradio" tabindex="-1" data-keep="3" aria-checked="false">保持最多 3 條</button>
+            <button id="keep-5" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemradio" tabindex="-1" data-keep="5" aria-checked="false">保持最多 5 條</button>
+            <button id="keep-8" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemradio" tabindex="-1" data-keep="8" aria-checked="false">保持最多 8 條</button>
+          </div>
+          <div class="statusbar__separator" role="separator"></div>
+          <div id="menu-app" class="statusbar__section" role="group" aria-label="應用程式">
+            <button id="open-logs" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1">系統日誌</button>
+            <button id="theme-toggle" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1">淺色主題</button>
+            <button id="logout" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1">登出</button>
+          </div>
+        </div>
       </div>
     </footer>
   </div>

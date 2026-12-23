@@ -9,7 +9,9 @@ import { state as appState } from '../state.js';
 import { toast } from '../ui/toast.js';
 import { confirmAction } from '../ui/dialog.js';
 import { hideStats, initStats, refreshStats } from './stats.js';
-import { setChromeCollapsed, setDrawerOpen, setDrawerOverlay } from './drawer.js';
+import {
+  autoCollapseChrome, isChromeCollapsed, noteChromeExpanded, setChromeCollapsed, setDrawerOpen, setDrawerOverlay, setToolbarState,
+} from './drawer.js';
 
 // Every open connection is a record; only `current` is on screen, the others stay connected.
 const sessions = new Map(); // connection id -> record
@@ -40,12 +42,18 @@ function setControls(connected) {
   $('quick-paste').disabled = !canPaste;
   $('paste-clipboard').disabled = !canPaste;
   $('disconnect').disabled = !current;
+  setToolbarState({ hasSession: Boolean(current) && current.state !== 'closed', connected });
   if (!connected) hideStats();
   else refreshStats();
-  if (!connected) {
-    $('clipboard-panel').hidden = true;
-    $('toggle-clipboard').setAttribute('aria-expanded', 'false');
-  }
+  if (!connected) hideClipboard();
+}
+
+// Selecting the old text lets a following Ctrl+V replace it.
+function openClipboard() {
+  $('clipboard-panel').hidden = false;
+  $('toggle-clipboard').setAttribute('aria-expanded', 'true');
+  $('clipboard-text').focus();
+  $('clipboard-text').select();
 }
 
 function hideClipboard() {
@@ -111,7 +119,7 @@ function renderKeybar(modifiers = { ctrl: false, alt: false }) {
 
 function setKeybarVisible(visible) {
   $('keybar').hidden = !visible;
-  $('toggle-keybar').setAttribute('aria-pressed', String(visible));
+  $('toggle-keybar').setAttribute('aria-checked', String(visible));
 }
 
 function onSessionState(record, state, info) {
@@ -131,6 +139,10 @@ function onSessionState(record, state, info) {
     hideOverlay();
     setStatus('已連線', 'connected');
     setControls(true);
+    if (!record.autoCollapsed) {
+      record.autoCollapsed = true;
+      autoCollapseChrome();
+    }
     current.session.focus();
     return;
   }
@@ -253,6 +265,7 @@ function show(record) {
   hideOverlay();
   $('terminal-placeholder').hidden = true;
   $('session-chip').hidden = false;
+  $('session-chip').title = connection.name + '｜' + protocolLabel(connection.protocol) + ' · ' + endpoint(connection);
   $('back-to-menu').hidden = false;
   const meta = protocolLabel(connection.protocol) + ' · ' + endpoint(connection);
   $('terminal-name').textContent = connection.name;
@@ -322,6 +335,7 @@ async function start(connection, { webrtc } = {}) {
       return;
     }
     record.state = 'closed';
+    setControls(false);
     setStatus('載入失敗', 'error');
     showOverlay({
       title: '無法載入連線元件',
@@ -351,6 +365,7 @@ async function start(connection, { webrtc } = {}) {
       if (current === record) renderKeybar(modifiers);
     },
     onEscape: () => {
+      if (isChromeCollapsed()) noteChromeExpanded();
       setChromeCollapsed(false);
       $('toggle-library').focus();
     },
@@ -406,21 +421,29 @@ export function closeAllSessions() {
 }
 
 function initKeepLimit() {
-  const select = $('keep-sessions');
+  const options = [...$('keep-sessions').querySelectorAll('[data-keep]')];
+  const render = () => {
+    for (const option of options) {
+      option.setAttribute('aria-checked', String(Number(option.dataset.keep) === keepLimit));
+    }
+  };
   let stored = 1;
   try {
     stored = Number(localStorage.getItem(KEEP_KEY));
   } catch { /* storage may be blocked */ }
   keepLimit = KEEP_CHOICES.includes(stored) ? stored : 1;
-  select.value = String(keepLimit);
-  select.addEventListener('change', () => {
-    keepLimit = Number(select.value);
-    try {
-      localStorage.setItem(KEEP_KEY, select.value);
-    } catch { /* keep for this page only */ }
-    // The session on screen always counts as one of the kept ones.
-    for (const record of surplus(current ? keepLimit - 1 : retaining() ? keepLimit : 0, current)) drop(record);
-  });
+  render();
+  for (const option of options) {
+    option.addEventListener('click', () => {
+      keepLimit = Number(option.dataset.keep);
+      render();
+      try {
+        localStorage.setItem(KEEP_KEY, String(keepLimit));
+      } catch { /* keep for this page only */ }
+      // The session on screen always counts as one of the kept ones.
+      for (const record of surplus(current ? keepLimit - 1 : retaining() ? keepLimit : 0, current)) drop(record);
+    });
+  }
 }
 
 export function showEmptyGuidance(hasConnections) {
@@ -477,10 +500,8 @@ export function initStage(callbacks) {
   $('toggle-keybar').addEventListener('click', () => setKeybarVisible($('keybar').hidden));
   $('send-cad').addEventListener('click', () => current?.session?.sendCombo(CTRL_ALT_DEL));
   $('toggle-clipboard').addEventListener('click', () => {
-    const panel = $('clipboard-panel');
-    panel.hidden = !panel.hidden;
-    $('toggle-clipboard').setAttribute('aria-expanded', String(!panel.hidden));
-    if (!panel.hidden) $('clipboard-text').focus();
+    if ($('clipboard-panel').hidden) openClipboard();
+    else hideClipboard();
   });
   $('paste-clipboard').addEventListener('click', pasteFromPanel);
   $('clipboard-panel').addEventListener('keydown', event => {
@@ -496,14 +517,17 @@ export function initStage(callbacks) {
   $('quick-paste').addEventListener('click', async () => {
     const target = current;
     if (!target || target.state !== 'connected') return;
+    let text;
     try {
-      const text = await navigator.clipboard.readText();
-      if (current === target && target.state === 'connected' && target.session.paste(text)) {
-        hideClipboard();
-        target.session.focus();
-      }
+      text = await navigator.clipboard.readText();
     } catch {
-      toast('無法讀取本機剪貼簿，請開啟剪貼簿面板後手動貼入。');
+      // HTTP (no navigator.clipboard) or permission denied: let the user paste into the panel.
+      if (current === target && target.state === 'connected') openClipboard();
+      return;
+    }
+    if (current === target && target.state === 'connected' && target.session.paste(text)) {
+      hideClipboard();
+      target.session.focus();
     }
   });
   $('copy-clipboard').addEventListener('click', async () => {

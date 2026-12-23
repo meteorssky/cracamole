@@ -2,7 +2,7 @@
 // tests prefixed "mobile:" that connect need the sshd fixture (scripts/e2e_remote.sh).
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
-const { remoteFile, ready, login, addConnection, selectProtocol, protocolLabel, cardAction } = require('./helpers');
+const { remoteFile, ready, login, addConnection, selectProtocol, protocolLabel, cardAction, menuClick } = require('./helpers');
 
 const origin = page => new URL(page.url()).origin;
 
@@ -42,8 +42,8 @@ test.beforeEach(async ({ page }) => {
 
 test('ui: logs dialog is accessible and returns focus when dismissed', async ({ page }) => {
   await login(page);
-  const button = page.getByRole('button', { name: '系統日誌' });
-  await button.click();
+  const button = page.locator('#toolbar-more'); // focus returns here
+  await menuClick(page, '#open-logs');
   const dialog = page.getByRole('dialog', { name: '系統日誌' });
   await expect(dialog).toBeVisible();
   await expectReadableText(dialog);
@@ -54,7 +54,7 @@ test('ui: logs dialog is accessible and returns focus when dismissed', async ({ 
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(button).toBeFocused();
-  await button.click();
+  await menuClick(page, '#open-logs');
   await dialog.getByRole('button', { name: '關閉', exact: true }).last().click();
   await expect(dialog).toBeHidden();
   await expect(button).toBeFocused();
@@ -668,12 +668,12 @@ test('ui: the theme can be switched and is remembered', async ({ page }) => {
   const toggle = page.locator('#theme-toggle');
   const html = page.locator('html');
   await expect(toggle).toHaveText('淺色主題');
-  await toggle.click();
+  await menuClick(page, '#theme-toggle');
   await expect(html).toHaveAttribute('data-theme', 'light');
   await expect(toggle).toHaveText('深色主題');
   await page.reload();
   await expect(html).toHaveAttribute('data-theme', 'light');
-  await page.locator('#theme-toggle').click();
+  await menuClick(page, '#theme-toggle');
   await expect(html).toHaveAttribute('data-theme', 'dark');
 });
 
@@ -794,7 +794,7 @@ test('ui: collapsible menus, maximized stage, dense option summaries and live st
 
   // 3. No top title bar: terminal starts at y=0, and collapsing chrome gives the full 1280x900 viewport
   expect(terminalBox.y).toBe(0);
-  await page.getByRole('button', { name: '最大畫面' }).click();
+  await menuClick(page, '#collapse-chrome');
   await expect(page.locator('#statusbar')).toBeHidden();
   await expect(page.locator('#chrome-pill')).toBeVisible();
   await expect(page.locator('#chrome-pill')).toContainText(name);

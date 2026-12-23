@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
-const { ready, login, cardAction } = require('./helpers');
+const { ready, login, cardAction, menuClick } = require('./helpers');
 
 test('portable settings can be reviewed and saved without clipboard access', async ({ page, request }) => {
   await ready(request);
@@ -119,7 +119,7 @@ test('stale preview is discarded and logout clears exchange data', async ({ page
   await expect(dialog.getByRole('button', { name: '檢查並新增 舊預覽' })).toHaveCount(0);
   await expect(dialog.getByRole('status')).toHaveText('');
   await dialog.getByRole('button', { name: '關閉' }).click();
-  await page.getByRole('button', { name: '登出', exact: true }).click();
+  await menuClick(page, '#logout');
   await login(page);
   await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯入設定' }).click();

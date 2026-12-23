@@ -154,8 +154,10 @@ function renderRecent() {
   const nav = $('recent-connections');
   nav.hidden = recent.length === 0;
   nav.replaceChildren(...recent.map(connection => el('button', {
-    class: 'btn btn--quiet btn--small recent-connections__button',
+    class: 'btn btn--quiet btn--small statusbar__item recent-connections__button',
     type: 'button',
+    role: 'menuitem',
+    tabindex: '-1',
     'aria-label': '最近連線 ' + connection.name,
     onclick: () => handlers.onOpen(connection),
   }, connection.name)));
