@@ -8,17 +8,26 @@ import { toast } from '../ui/toast.js';
 import { confirmAction } from '../ui/dialog.js';
 import { setChromeCollapsed, setDrawerOpen, setDrawerOverlay } from './drawer.js';
 
-let current = null; // { connection, session, attempt, identity }
+// Every open connection is a record; only `current` is on screen, the others stay connected.
+const sessions = new Map(); // connection id -> record
+let current = null; // { connection, session, pane, attempt, identity, state, clipboard, modifiers }
 let attempts = 0;
 let confirmationPending = false;
-let hooks = { onEdit: () => {}, onActive: () => {}, onTrusted: () => {} };
+let hooks = { onEdit: () => {}, onActive: () => {}, onBackground: () => {}, onTrusted: () => {} };
+
+const KEEP_KEY = 'cracamole.keepSessions';
+const KEEP_CHOICES = [1, 3, 5, 8]; // 1 = switching disconnects
+let keepLimit = 1;
+
+const alive = record => record.state === 'connecting' || record.state === 'connected';
+const retaining = () => keepLimit > 1;
 
 function setStatus(text, dotState) {
   $('terminal-status').textContent = text;
   for (const id of ['status-dot', 'chip-dot', 'pill-dot', 'overlay-dot']) $(id).dataset.state = dotState;
   $('overlay-state').textContent = text;
   $('pill-status').textContent = text;
-  hooks.onActive(current?.connection.id ?? null, dotState, text);
+  hooks.onActive(current?.connection.id ?? null, dotState, text, new Set(sessions.keys()));
 }
 
 function setControls(connected) {
@@ -100,9 +109,14 @@ function setKeybarVisible(visible) {
   $('toggle-keybar').setAttribute('aria-pressed', String(visible));
 }
 
-function onSessionState(connection, state, info) {
-  if (!current || current.connection.id !== connection.id) return;
-  current.state = state;
+function onSessionState(record, state, info) {
+  if (sessions.get(record.connection.id) !== record) return;
+  record.state = state;
+  if (record !== current) {
+    onBackgroundState(record, state, info);
+    return;
+  }
+  const connection = record.connection;
   if (state === 'connecting') {
     setStatus('正在連線…', 'connecting');
     showOverlay({ connecting: true, title: '正在連線到 ' + connection.name + '…' });
@@ -160,87 +174,37 @@ function explainMissingCredentials(connection, info) {
   };
 }
 
-export async function openSession(connection) {
-  if (current?.state === 'connected') {
-    if (current.connection.id === connection.id) {
-      setDrawerOpen(false);
-      current.session.focus();
-      return;
-    }
-    const target = current;
-    if (confirmationPending) return;
-    confirmationPending = true;
-    let confirmed;
-    try {
-      confirmed = await confirmAction({
-        title: '切換連線？',
-        message: '切換至「' + connection.name + '」會中斷「' + target.connection.name + '」。',
-        confirmLabel: '中斷並切換',
-      });
-    } finally {
-      confirmationPending = false;
-    }
-    if (!confirmed || current !== target) return;
+// A hidden session that ends is dropped; opening it again reconnects and shows any error.
+function onBackgroundState(record, state, info) {
+  const { id, name } = record.connection;
+  if (state === 'connected') {
+    hooks.onBackground(id, 'connected', '已連線');
+  } else if (state === 'closed') {
+    destroy(record);
+    hooks.onBackground(id, info.tone === 'error' ? 'error' : 'closed', info.status || '連線已結束');
+    toast('「' + name + '」的背景連線已中斷');
   }
-  closeSession({ keepHistory: true });
-  current = { connection, session: null, attempt: ++attempts, identity: null, state: 'connecting' };
-  if (history.state?.cracamole !== 'session') {
-    history.replaceState({ cracamole: 'menu' }, '');
-    history.pushState({ cracamole: 'session', id: connection.id }, '', '#session');
-  }
-  setDrawerOverlay(true);
-  setDrawerOpen(false);
-  $('terminal-placeholder').hidden = true;
-  $('session-chip').hidden = false;
-  $('back-to-menu').hidden = false;
-  $('disconnect').disabled = false;
-  const meta = protocolLabel(connection.protocol) + ' · ' + endpoint(connection);
-  $('terminal-name').textContent = connection.name;
-  $('pill-name').textContent = connection.name;
-  $('status-meta').textContent = meta;
-  $('overlay-endpoint').textContent = meta;
-  $('send-cad').hidden = connection.protocol !== 'rdp';
-  renderKeybar();
-  const target = current;
-  setControls(false);
-  onSessionState(connection, 'connecting');
-  try {
-    await loadGuacamole();
-  } catch {
-    if (current !== target) return;
-    current.state = 'closed';
-    setStatus('載入失敗', 'error');
-    showOverlay({
-      title: '無法載入連線元件',
-      detail: '請檢查網路或重新整理頁面，然後再試一次。',
-      tone: 'error',
-      canRetry: true,
-    });
-    return;
-  }
-  if (current !== target) return;
-  current.session = createSession({
-    connection,
-    mount: $('terminal'),
-    onState: (state, info) => onSessionState(connection, state, info),
-    onClipboard: text => { $('clipboard-text').value = text; },
-    onClipboardError: message => toast(message),
-    onModifiers: modifiers => renderKeybar(modifiers),
-    onEscape: () => {
-      setChromeCollapsed(false);
-      $('toggle-library').focus();
-    },
-  });
-  if (window.matchMedia('(pointer: coarse)').matches) setKeybarVisible(true);
 }
 
-export function closeSession({ fromHistory = false, keepHistory = false } = {}) {
-  if (!current) return;
-  current.session?.dispose();
-  current = null;
-  if (!fromHistory && !keepHistory && location.hash === '#session') {
-    history.replaceState({ cracamole: 'menu' }, '', location.pathname + location.search);
-  }
+function destroy(record) {
+  if (sessions.get(record.connection.id) === record) sessions.delete(record.connection.id);
+  record.session?.dispose();
+  record.pane.remove();
+}
+
+// Least recently shown first, excluding `keep`.
+function surplus(limit, keep) {
+  const others = [...sessions.values()].filter(record => record !== keep && alive(record));
+  others.sort((a, b) => a.shownAt - b.shownAt);
+  return others.slice(0, Math.max(0, others.length - limit));
+}
+
+function drop(record) {
+  destroy(record);
+  hooks.onBackground(record.connection.id, 'closed', '連線已結束');
+}
+
+function resetStage() {
   hideOverlay();
   setControls(false);
   setKeybarVisible(false);
@@ -257,8 +221,186 @@ export function closeSession({ fromHistory = false, keepHistory = false } = {}) 
   setDrawerOpen(true);
 }
 
-export function activeConnectionId() {
-  return current?.connection.id ?? null;
+// Take the current session off screen without disconnecting it.
+function detach() {
+  const record = current;
+  if (!record) return;
+  if (!alive(record)) {
+    destroy(record);
+  } else {
+    record.session?.release();
+    record.pane.dataset.hidden = 'true';
+  }
+  current = null;
+}
+
+function show(record) {
+  const { connection } = record;
+  current = record;
+  record.shownAt = ++attempts;
+  delete record.pane.dataset.hidden;
+  if (history.state?.cracamole !== 'session') {
+    history.replaceState({ cracamole: 'menu' }, '');
+    history.pushState({ cracamole: 'session', id: connection.id }, '', '#session');
+  }
+  setDrawerOverlay(true);
+  setDrawerOpen(false);
+  hideOverlay();
+  $('terminal-placeholder').hidden = true;
+  $('session-chip').hidden = false;
+  $('back-to-menu').hidden = false;
+  const meta = protocolLabel(connection.protocol) + ' · ' + endpoint(connection);
+  $('terminal-name').textContent = connection.name;
+  $('pill-name').textContent = connection.name;
+  $('status-meta').textContent = meta;
+  $('overlay-endpoint').textContent = meta;
+  $('send-cad').hidden = connection.protocol !== 'rdp';
+  $('clipboard-text').value = record.clipboard;
+  renderKeybar(record.modifiers);
+  setControls(false);
+  onSessionState(record, record.state);
+}
+
+export async function openSession(connection) {
+  const existing = sessions.get(connection.id);
+  if (current && current === existing && current.state === 'connected') {
+    setDrawerOpen(false);
+    current.session.focus();
+    return;
+  }
+  const reuse = existing && existing !== current && alive(existing) ? existing : null;
+  const evict = surplus(keepLimit - 1, existing);
+  if (evict.some(record => record.state === 'connected')) {
+    if (confirmationPending) return;
+    confirmationPending = true;
+    const names = evict.map(record => '「' + record.connection.name + '」').join('、');
+    const before = current;
+    let confirmed;
+    try {
+      confirmed = await confirmAction(retaining()
+        ? { title: '已達保持連線上限', message: '開啟「' + connection.name + '」會中斷最久未使用的' + names + '。', confirmLabel: '中斷並開啟' }
+        : { title: '切換連線？', message: '切換至「' + connection.name + '」會中斷' + names + '。', confirmLabel: '中斷並切換' });
+    } finally {
+      confirmationPending = false;
+    }
+    if (!confirmed || current !== before) return;
+  }
+  for (const record of evict) {
+    if (record === current) current = null;
+    drop(record);
+  }
+  if (reuse) {
+    if (current !== reuse) detach();
+    show(reuse);
+    return;
+  }
+  detach();
+  if (sessions.has(connection.id)) destroy(sessions.get(connection.id));
+  await start(connection);
+}
+
+async function start(connection) {
+  const pane = el('div', { class: 'terminal-pane', tabindex: '-1' });
+  $('terminal').append(pane);
+  const record = {
+    connection, session: null, pane, attempt: ++attempts, identity: null, state: 'connecting',
+    clipboard: '', modifiers: { ctrl: false, alt: false }, shownAt: 0,
+  };
+  sessions.set(connection.id, record);
+  show(record);
+  try {
+    await loadGuacamole();
+  } catch {
+    if (sessions.get(connection.id) !== record) return;
+    if (current !== record) {
+      drop(record);
+      return;
+    }
+    record.state = 'closed';
+    setStatus('載入失敗', 'error');
+    showOverlay({
+      title: '無法載入連線元件',
+      detail: '請檢查網路或重新整理頁面，然後再試一次。',
+      tone: 'error',
+      canRetry: true,
+    });
+    return;
+  }
+  if (sessions.get(connection.id) !== record) return;
+  record.session = createSession({
+    connection,
+    mount: pane,
+    onState: (state, info) => onSessionState(record, state, info),
+    onClipboard: text => {
+      record.clipboard = text;
+      if (current === record) $('clipboard-text').value = text;
+    },
+    onClipboardError: message => toast(message),
+    onModifiers: modifiers => {
+      record.modifiers = modifiers;
+      if (current === record) renderKeybar(modifiers);
+    },
+    onEscape: () => {
+      setChromeCollapsed(false);
+      $('toggle-library').focus();
+    },
+  });
+  if (current !== record) return;
+  if (window.matchMedia('(pointer: coarse)').matches) setKeybarVisible(true);
+}
+
+export function closeSession({ fromHistory = false } = {}) {
+  if (!current) return;
+  const record = current;
+  current = null;
+  destroy(record);
+  leave(fromHistory);
+}
+
+// Back to the library; with retention enabled the session keeps running in the background.
+function leaveSession({ fromHistory = false } = {}) {
+  if (!retaining() || !current || !alive(current)) {
+    closeSession({ fromHistory });
+    return;
+  }
+  detach();
+  leave(fromHistory);
+}
+
+function leave(fromHistory) {
+  if (!fromHistory && location.hash === '#session') {
+    history.replaceState({ cracamole: 'menu' }, '', location.pathname + location.search);
+  }
+  resetStage();
+}
+
+// Drop one connection wherever it is (deleted), or every session (logout).
+export function discardSession(id) {
+  if (current?.connection.id === id) closeSession();
+  else if (sessions.has(id)) drop(sessions.get(id));
+}
+
+export function closeAllSessions() {
+  for (const record of [...sessions.values()]) if (record !== current) drop(record);
+  closeSession();
+}
+
+function initKeepLimit() {
+  const select = $('keep-sessions');
+  let stored = 1;
+  try {
+    stored = Number(localStorage.getItem(KEEP_KEY));
+  } catch { /* storage may be blocked */ }
+  keepLimit = KEEP_CHOICES.includes(stored) ? stored : 1;
+  select.value = String(keepLimit);
+  select.addEventListener('change', () => {
+    keepLimit = Number(select.value);
+    try {
+      localStorage.setItem(KEEP_KEY, select.value);
+    } catch { /* keep for this page only */ }
+    // The session on screen always counts as one of the kept ones.
+    for (const record of surplus(current ? keepLimit - 1 : retaining() ? keepLimit : 0, current)) drop(record);
+  });
 }
 
 export function showEmptyGuidance(hasConnections) {
@@ -272,14 +414,17 @@ export function showEmptyGuidance(hasConnections) {
 export function initStage(callbacks) {
   hooks = callbacks;
   setStatus('未連線', 'idle');
+  initKeepLimit();
+  // The container stays the Tab stop; hand its focus to the visible session.
+  $('terminal').addEventListener('focus', () => current?.session?.focus());
   if (!history.state?.cracamole) history.replaceState({ cracamole: 'menu' }, '');
   window.addEventListener('popstate', async () => {
     if (!current) {
       setDrawerOpen(true);
       return;
     }
-    if (current.state !== 'connected') {
-      closeSession({ fromHistory: true });
+    if (current.state !== 'connected' || retaining()) {
+      leaveSession({ fromHistory: true });
       return;
     }
     const target = current;
@@ -306,8 +451,8 @@ export function initStage(callbacks) {
   $('overlay-edit').addEventListener('click', () => current && hooks.onEdit(current.connection));
   $('overlay-close').addEventListener('click', () => closeSession());
   $('disconnect').addEventListener('click', () => closeSession());
-  $('back-to-menu').addEventListener('click', () => closeSession());
-  $('pill-back').addEventListener('click', () => closeSession());
+  $('back-to-menu').addEventListener('click', () => leaveSession());
+  $('pill-back').addEventListener('click', () => leaveSession());
   $('toggle-keybar').addEventListener('click', () => setKeybarVisible($('keybar').hidden));
   $('send-cad').addEventListener('click', () => current?.session?.sendCombo(CTRL_ALT_DEL));
   $('toggle-clipboard').addEventListener('click', () => {
@@ -350,9 +495,11 @@ export function initStage(callbacks) {
     }
   });
   window.addEventListener('beforeunload', event => {
-    if (current?.state !== 'connected') return;
+    if (![...sessions.values()].some(record => record.state === 'connected')) return;
     event.preventDefault();
     event.returnValue = '';
   });
-  window.addEventListener('pagehide', () => current?.session?.dispose());
+  window.addEventListener('pagehide', () => {
+    for (const record of sessions.values()) record.session?.dispose();
+  });
 }

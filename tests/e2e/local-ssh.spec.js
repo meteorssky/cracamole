@@ -149,7 +149,7 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
   await expect(page.getByRole('searchbox', { name: '搜尋連線' })).toBeFocused();
   await page.getByRole('button', { name: '收合連線庫' }).click();
   await page.locator('#terminal').click({ position: { x: 30, y: 30 } });
-  await page.locator('#terminal').dispatchEvent('pointerdown', { pointerType: 'touch' });
+  await page.locator('.terminal-pane').dispatchEvent('pointerdown', { pointerType: 'touch' });
   const mobile = page.getByRole('textbox', { name: '遠端文字輸入' });
   await expect(mobile).toBeFocused();
   await mobile.evaluate(element => {
@@ -225,4 +225,58 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
       await expect(row).not.toContainText('已信任');
     }
   }
+});
+
+test('retained sessions stay connected while switching hosts', async ({ page, request }) => {
+  await ready(request);
+  await page.addInitScript(() => {
+    const NativeWebSocket = window.WebSocket;
+    window.__testSockets = [];
+    window.WebSocket = class extends NativeWebSocket {
+      constructor(...args) {
+        super(...args);
+        window.__testSockets.push(this);
+      }
+    };
+  });
+  const openSockets = () => page.evaluate(() => window.__testSockets.filter(socket => socket.readyState === 1).length);
+  const openHost = async name => {
+    await page.getByRole('button', { name: '開啟連線庫' }).click();
+    await page.getByRole('button', { name: `連線 ${name}`, exact: true }).click();
+    await expect(page.locator('#terminal-name')).toHaveText(name);
+    await expect(page.locator('#terminal-status')).toHaveText('已連線');
+  };
+  await login(page);
+  await page.getByLabel('切換主機時保持連線').selectOption('3');
+  await page.getByRole('button', { name: '連線 Local SSH regression', exact: true }).click();
+  await expect(page.locator('#terminal-status')).toHaveText('已連線');
+  await openHost('另一台測試主機');
+  await openHost('Local SSH regression');
+  // 沒有確認對話框、沒有重新建立連線。
+  expect(await page.evaluate(() => window.__testSockets.length)).toBe(2);
+  expect(await openSockets()).toBe(2);
+  await expect(page.locator('.terminal-pane')).toHaveCount(2);
+  await expect(page.locator('.terminal-pane:not([data-hidden])')).toHaveCount(1);
+  await expect.poll(() => visibleInk(page), { timeout: 20000 }).toBeGreaterThan(100);
+  // 工具列浮在畫面上：收合／展開都不改變遠端畫面尺寸（不觸發 ResizeObserver）。
+  const paneBox = () => page.locator('.terminal-pane:not([data-hidden])').boundingBox();
+  const before = await paneBox();
+  await page.locator('#collapse-chrome').click();
+  await expect(page.locator('#statusbar')).toBeHidden();
+  expect(await paneBox()).toEqual(before);
+  await page.locator('#expand-chrome').click();
+  await expect(page.locator('#statusbar')).toBeVisible();
+  expect(await paneBox()).toEqual(before);
+  // 返回選單也保留；「中斷連線」只關閉目前這一條。
+  await page.getByRole('button', { name: '← 返回選單' }).filter({ visible: true }).first().click();
+  await expect(page.locator('#terminal-status')).toHaveText('未連線');
+  expect(await openSockets()).toBe(2);
+  await page.getByRole('button', { name: '連線 另一台測試主機', exact: true }).click();
+  await expect(page.locator('#terminal-status')).toHaveText('已連線');
+  await page.getByRole('button', { name: '中斷連線' }).click();
+  await expect.poll(openSockets).toBe(1);
+  await expect(page.locator('.terminal-pane')).toHaveCount(1);
+  // 調回「切換即中斷」會關閉背景連線。
+  await page.getByLabel('切換主機時保持連線').selectOption('1');
+  await expect.poll(openSockets).toBe(0);
 });

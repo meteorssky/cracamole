@@ -342,8 +342,15 @@ export function setConnections(list) {
   renderLibrary();
 }
 
-export function setActive(id, dot = 'idle', text = '') {
-  if (active.id && active.id !== id && ['connected', 'connecting'].includes(active.dot)) {
+// Status of a session that is not on screen.
+export function setSessionStatus(id, dot, text) {
+  statuses.set(id, { dot, text });
+  renderLibrary();
+}
+
+export function setActive(id, dot = 'idle', text = '', retained = new Set()) {
+  if (active.id && active.id !== id && !retained.has(active.id)
+    && ['connected', 'connecting'].includes(active.dot)) {
     statuses.set(active.id, { dot: 'closed', text: '連線已結束' });
   }
   if (id && dot === 'connecting') rememberRecent(id);
@@ -450,7 +457,7 @@ export function initLibrary(callbacks) {
     if (!shortcut && !slash) return;
     if ($('workspace').hidden || document.querySelector('dialog[open]')) return;
     const tag = document.activeElement?.tagName;
-    if (slash && (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || document.activeElement === $('terminal'))) return;
+    if (slash && (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || $('terminal').contains(document.activeElement))) return;
     event.preventDefault();
     if (shortcut) event.stopPropagation();
     setDrawerOpen(true);

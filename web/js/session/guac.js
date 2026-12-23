@@ -289,6 +289,11 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     focus() {
       focusInput();
     },
+    // Called before the session is hidden so no key stays pressed on the remote.
+    release() {
+      keyboard.reset();
+      if (mount.contains(document.activeElement)) document.activeElement.blur();
+    },
     disconnect() {
       userInitiated = true;
       client.disconnect();

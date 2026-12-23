@@ -164,6 +164,13 @@
         <button id="collapse-chrome" class="btn btn--quiet btn--small" type="button" aria-expanded="true" disabled>最大畫面</button>
         <button id="toggle-fullscreen" class="btn btn--quiet btn--small" type="button" aria-pressed="false">全螢幕</button>
         <button id="open-logs" class="btn btn--quiet btn--small" type="button">系統日誌</button>
+        <select id="keep-sessions" class="input statusbar__select" aria-label="切換主機時保持連線"
+          title="切換主機時保持其他連線；每條連線都會占用瀏覽器與伺服器資源">
+          <option value="1">切換即中斷</option>
+          <option value="3">保持最多 3 條</option>
+          <option value="5">保持最多 5 條</option>
+          <option value="8">保持最多 8 條</option>
+        </select>
         <button id="disconnect" class="btn btn--small" type="button" disabled>中斷連線</button>
         <button id="theme-toggle" class="btn btn--quiet btn--small" type="button">淺色主題</button>
         <button id="logout" class="btn btn--quiet btn--small" type="button">登出</button>
