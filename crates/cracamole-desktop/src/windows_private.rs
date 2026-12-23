@@ -83,22 +83,39 @@ impl User {
             return Err(io::Error::last_os_error());
         }
         let sid = unsafe { (*(token_data.as_ptr().cast::<TOKEN_USER>())).User.Sid };
-        let mut raw = ptr::null_mut();
-        if unsafe { ConvertSidToStringSidW(sid, &mut raw) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let allocation = Local(raw.cast());
-        let len = (0..256)
-            .find(|&index| unsafe { *raw.add(index) == 0 })
-            .ok_or_else(|| io::Error::other("invalid SID"))?;
-        let sid_string = String::from_utf16(unsafe { std::slice::from_raw_parts(raw, len) })
-            .map_err(io::Error::other)?;
-        drop(allocation);
+        let sid_string = sid_string(sid)?;
         Ok(Self {
             token_data,
             sid_string,
         })
     }
+}
+
+fn sid_string(sid: PSID) -> io::Result<String> {
+    let mut raw = ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(sid, &mut raw) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let allocation = Local(raw.cast());
+    let len = (0..256)
+        .find(|&index| unsafe { *raw.add(index) == 0 })
+        .ok_or_else(|| io::Error::other("invalid SID"))?;
+    let text = String::from_utf16(unsafe { std::slice::from_raw_parts(raw, len) })
+        .map_err(io::Error::other)?;
+    drop(allocation);
+    Ok(text)
+}
+
+/// 以系統管理員權限執行時，新建物件的預設擁有者是 BUILTIN\Administrators 而非使用者本身。
+/// 比照 Win32-OpenSSH 對私鑰檔的檢查，接受目前使用者、Administrators 與 SYSTEM 為擁有者；
+/// 後兩者本來就能取得擁有權並改寫 ACL，不會擴大可存取者，DACL 仍須完全符合。
+const TRUSTED_OWNERS: [&str; 2] = ["S-1-5-32-544", "S-1-5-18"];
+
+fn trusted_owner(owner: PSID, user: &User) -> io::Result<bool> {
+    if unsafe { EqualSid(owner, user.sid()) } != 0 {
+        return Ok(true);
+    }
+    Ok(TRUSTED_OWNERS.contains(&sid_string(owner)?.as_str()))
 }
 
 fn descriptor(text: &str) -> io::Result<Local> {
@@ -207,7 +224,7 @@ fn verify_security(path: &Path, user: &User, expected: &Local, directory: bool) 
     }
     let actual = Local(actual);
     if owner.is_null()
-        || unsafe { EqualSid(owner, user.sid()) } == 0
+        || !trusted_owner(owner, user)?
         || dacl_string(actual.0)? != dacl_string(expected.0)?
     {
         return Err(io::Error::new(
