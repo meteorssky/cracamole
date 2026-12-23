@@ -2,6 +2,7 @@
 //! the remote host and is untrusted: no input may panic, and a value that cannot be derived is
 //! `None` (never a made-up zero). Nothing here logs sample content.
 
+use std::collections::HashSet;
 use std::fmt::Write;
 use std::time::Duration;
 
@@ -11,6 +12,23 @@ pub(crate) const MARK: &str = "@@cracamole:";
 const MAX_TEXT: usize = 256;
 const MAX_INTERFACES: usize = 16;
 const MAX_FILESYSTEMS: usize = 20;
+/// `df` sources that are not storage. A deny list, so ZFS datasets (`tank/data`), btrfs and
+/// other sources outside `/dev` stay. `drivers` is the Windows driver share inside WSL.
+const VIRTUAL_SOURCES: &[&str] = &[
+    "cgroup_root",
+    "devfs",
+    "devtmpfs",
+    "drivers",
+    "efivarfs",
+    "none",
+    "overlay",
+    "ramfs",
+    "rootfs",
+    "shm",
+    "snapfuse",
+    "tmpfs",
+    "udev",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CpuTicks {
@@ -235,9 +253,12 @@ fn word(s: &str) -> Option<(&str, &str)> {
 
 /// One `df -kP` row: `device blocks used available capacity mount`. The mount point (and, with
 /// some filesystems, the device) may contain spaces, so the capacity column is the anchor.
-fn df_row(line: &str) -> Option<Filesystem> {
+/// Returns the device with the row.
+fn df_row(line: &str) -> Option<(&str, Filesystem)> {
     let mut rest = line;
     let mut numbers: [Option<i128>; 3] = [None; 3];
+    // Where each of those three words starts; the device ends before the first of them.
+    let mut starts = [0; 3];
     let mut words = 0;
     while let Some((w, tail)) = word(rest) {
         rest = tail;
@@ -248,15 +269,17 @@ fn df_row(line: &str) -> Option<Filesystem> {
             (words >= 4, capacity, numbers)
         {
             let bytes = |kib: i128| u64::try_from(kib).ok()?.checked_mul(1024);
-            return Some(Filesystem {
+            let filesystem = Filesystem {
                 mount: clean(rest)?,
                 total: bytes(total).filter(|&t| t > 0)?,
                 used: bytes(used)?,
                 // Reserved blocks can make df report a negative figure: nothing is available.
                 available: bytes(available.max(0))?,
-            });
+            };
+            return Some((line[..starts[0]].trim(), filesystem));
         }
         numbers = [numbers[1], numbers[2], w.parse().ok()];
+        starts = [starts[1], starts[2], line.len() - rest.len() - w.len()];
         words += 1;
     }
     None
@@ -266,7 +289,30 @@ fn filesystems(text: &str) -> Option<Vec<Filesystem>> {
     let mut lines = section(text, "df");
     // Without the header df did not run (skipped, missing, killed or failed).
     lines.find(|l| l.starts_with("Filesystem"))?;
-    Some(lines.filter_map(df_row).take(MAX_FILESYSTEMS).collect())
+    Some(real_filesystems(lines.filter_map(df_row).collect()))
+}
+
+/// `/` first and always (in a container it is an overlay); then storage only, one row per
+/// source device so bind mounts do not repeat. Filtered before the limit, so that virtual
+/// mounts cannot crowd out a disk.
+fn real_filesystems(mut rows: Vec<(&str, Filesystem)>) -> Vec<Filesystem> {
+    // The last `/` is the one in effect (`rootfs` can be listed underneath it).
+    let root = rows
+        .iter()
+        .rposition(|(_, f)| f.mount == "/")
+        .map(|i| rows.remove(i));
+    let mut seen: HashSet<&str> = root.iter().map(|(source, _)| *source).collect();
+    let others = rows.into_iter().filter(|(source, f)| {
+        f.mount != "/"
+            && !VIRTUAL_SOURCES.contains(source)
+            && !source.starts_with("/dev/loop")
+            && seen.insert(source)
+    });
+    let root = root.map(|(_, f)| f);
+    root.into_iter()
+        .chain(others.map(|(_, f)| f))
+        .take(MAX_FILESYSTEMS)
+        .collect()
 }
 
 /// Parse one sample. `previous` pairs the preceding sample's counters with the time since then.
@@ -458,6 +504,95 @@ mod tests {
         assert_eq!(fs[0].mount, "/");
     }
 
+    /// Mount points listed for the given `df` rows.
+    fn mounts(rows: &str) -> Vec<String> {
+        let df = format!("Filesystem 1024-blocks Used Available Capacity Mounted on\n{rows}");
+        let listed = parse(&sample(&[("df", &df)]), None).0.filesystems;
+        listed.unwrap().into_iter().map(|f| f.mount).collect()
+    }
+
+    #[test]
+    fn wsl_lists_only_the_disk() {
+        // Captured from WSL Ubuntu with `df -kPl`.
+        let rows = "\
+none              32921912         0  32921912       0% /usr/lib/modules/6.18.33.2-microsoft-standard-WSL2
+none              32921912         4  32921908       1% /mnt/wsl
+drivers          975596540 559775048 415821492      58% /usr/lib/wsl/drivers
+/dev/sdd        1055762868 145020992 857038404      15% /
+none              32921912        40  32921872       1% /mnt/wslg
+none              32921912         0  32921912       0% /usr/lib/wsl/lib
+rootfs            32916152      2772  32913380       1% /init
+none              32921912      1156  32920756       1% /run
+none              32921912         0  32921912       0% /run/lock
+none              32921912         0  32921912       0% /run/shm
+none              32921912        80  32921832       1% /mnt/wslg/versions.txt
+none              32921912        80  32921832       1% /mnt/wslg/doc
+tmpfs              6584380        20   6584360       1% /run/user/1000
+";
+        assert_eq!(mounts(rows), ["/"]);
+    }
+
+    #[test]
+    fn snap_and_docker_mounts_are_hidden() {
+        let rows = "\
+udev 100 0 100 0% /dev
+tmpfs 100 1 99 1% /run
+efivarfs 100 1 99 1% /sys/firmware/efi/efivars
+/dev/loop0 64 64 0 100% /snap/core22/1
+/dev/loop12 40 40 0 100% /snap/snapd/2
+/dev/nvme0n1p2 1000 500 500 50% /
+/dev/nvme0n1p1 100 10 90 10% /boot/efi
+shm 100 0 100 0% /var/lib/docker/containers/a/mounts/shm
+overlay 1000 500 500 50% /var/lib/docker/overlay2/a/merged
+overlay 1000 500 500 50% /var/lib/docker/overlay2/b/merged
+";
+        assert_eq!(mounts(rows), ["/", "/boot/efi"]);
+    }
+
+    #[test]
+    fn container_root_overlay_is_kept_and_first() {
+        let rows = "\
+tmpfs 100 0 100 0% /dev
+/dev/sda1 1000 500 500 50% /etc/hosts
+/dev/sda1 1000 500 500 50% /etc/hostname
+overlay 1000 500 500 50% /
+";
+        assert_eq!(mounts(rows), ["/", "/etc/hosts"]);
+        // An initramfs-style listing has `rootfs` underneath the real root.
+        assert_eq!(
+            mounts("rootfs 9 1 8 12% /\n/dev/root 100 50 50 50% /\n"),
+            ["/"]
+        );
+    }
+
+    #[test]
+    fn zfs_and_btrfs_stay_and_bind_mounts_collapse() {
+        let rows = "\
+rpool/ROOT/ubuntu 1000 500 500 50% /
+tank 1000 1 999 1% /tank
+tank/data 1000 2 998 1% /tank/data
+/dev/sdb1 2000 1 1999 1% /srv
+/dev/sdb1 2000 1 1999 1% /var/lib/kubelet/pods/x
+/dev/mapper/vg-home 3000 1 2999 1% /home
+My Pool/with space 100 1 99 1% /mnt/my pool
+";
+        assert_eq!(
+            mounts(rows),
+            ["/", "/tank", "/tank/data", "/srv", "/home", "/mnt/my pool"]
+        );
+    }
+
+    #[test]
+    fn virtual_mounts_cannot_crowd_out_a_disk() {
+        let mut rows = String::new();
+        for i in 0..30 {
+            rows.push_str(&format!("tmpfs 100 0 100 0% /run/{i}\n"));
+            rows.push_str(&format!("/dev/loop{i} 64 64 0 100% /snap/{i}\n"));
+        }
+        rows.push_str("/dev/sdz1 1000 1 999 1% /data\n/dev/sda1 1000 1 999 1% /\n");
+        assert_eq!(mounts(&rows), ["/", "/data"]);
+    }
+
     #[test]
     fn missing_fields_are_null() {
         let (s, counters) = parse(&sample(&[]), None);
@@ -498,7 +633,7 @@ mod tests {
             .map(|i| format!("\"{i}\u{1b}\\: {huge} 0 0 0 0 0 0 0 {huge}\n"))
             .collect();
         let mounts: String = (0..100)
-            .map(|i| format!("d {huge} {huge} {huge} 1% /m{i}\nd 9 9 9 9% /{long}{i}\n"))
+            .map(|i| format!("d{i} {huge} {huge} {huge} 1% /m{i}\ne{i} 9 9 9 9% /{long}{i}\n"))
             .collect();
         let text = sample(&[
             ("hostname", &format!("a\u{7}\u{1b}[31m\"\\{long}\n")),

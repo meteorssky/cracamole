@@ -313,6 +313,20 @@ async fn sysinfo_session_ends_promptly_while_a_channel_open_is_pending() {
 }
 
 #[tokio::test]
+async fn sysinfo_stderr_between_stdout_packets_does_not_cut_the_sample() {
+    let srv = start_server(server(Monitor::SplitByStderr)).await;
+    let mut rig = connect(&srv, "true", true).await;
+    rig.panel("1").await;
+    rig.until("two samples", |r| r.seen.len() >= 2).await;
+    for v in &rig.seen {
+        assert_eq!(v["state"], "ok");
+        assert_eq!(v["filesystems"][0]["mount"], "/");
+    }
+    assert_eq!(rig.seen[1]["cpuPercent"], json!(50.0));
+    rig.finish().await;
+}
+
+#[tokio::test]
 async fn sysinfo_hung_df_still_delivers_everything_else() {
     let srv = start_server(server(Monitor::DfHangs)).await;
     let mut rig = connect(&srv, "true", true).await;

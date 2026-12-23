@@ -45,7 +45,7 @@ const SCRIPT: &str = concat!(
     r#"if [ "$want" = all ]; then "#,
     "if $T df -kPl / >/dev/null 2>&1; then $T df -kPl 2>/dev/null; else set --; ",
     "while read -r dev dir type rest; do case $type in ",
-    "ext2|ext3|ext4|xfs|btrfs|f2fs|vfat|exfat|ntfs|ntfs3|zfs|overlay|ubifs|jffs2|squashfs|tmpfs) ",
+    "ext2|ext3|ext4|xfs|btrfs|f2fs|vfat|exfat|ntfs|ntfs3|zfs|overlay|ubifs|jffs2) ",
     r#"set -- "$@" "$dir";; esac; done </proc/mounts; "#,
     r#"if [ $# -gt 0 ]; then $T df -kP "$@" 2>/dev/null; fi; "#,
     "fi; fi; ",
@@ -214,6 +214,8 @@ impl<H: client::Handler + 'static> Collector<H> {
                 return Err(Unavailable::Failed.into());
             };
             output.clear();
+            // stderr is only counted: mixing it in would split stdout markers and numbers.
+            let mut ignored = 0;
             let request: &[u8] = if run.skip_df { b"core\n" } else { b"all\n" };
             // A send error is not final: the reason (e.g. the unsupported marker) is queued.
             let _ = timeout_at(deadline, channel.data_bytes(request.to_vec())).await;
@@ -228,7 +230,7 @@ impl<H: client::Handler + 'static> Collector<H> {
                 };
                 match message {
                     Some(ChannelMsg::Data { data }) => {
-                        if output.len() + data.len() > MAX_OUTPUT {
+                        if output.len() + ignored + data.len() > MAX_OUTPUT {
                             return Err(Unavailable::Failed.into());
                         }
                         output.extend_from_slice(&data);
@@ -240,11 +242,10 @@ impl<H: client::Handler + 'static> Collector<H> {
                         }
                     }
                     Some(ChannelMsg::ExtendedData { data, .. }) => {
-                        // Counted against the limit, content ignored.
-                        if output.len() + data.len() > MAX_OUTPUT {
+                        ignored += data.len();
+                        if output.len() + ignored > MAX_OUTPUT {
                             return Err(Unavailable::Failed.into());
                         }
-                        output.resize(output.len() + data.len(), b' ');
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => exit = Some(exit_status),
                     Some(ChannelMsg::Close) | None => {

@@ -21,6 +21,8 @@ pub enum Monitor {
     Silent,
     Huge,
     NotLinux,
+    /// Each reply arrives in two stdout packets, cut inside the end marker, with stderr between.
+    SplitByStderr,
     /// `df` never returns: an `all` request stops after the `df` marker.
     DfHangs,
 }
@@ -393,6 +395,13 @@ impl server::Handler for Srv {
                     for _ in 0..10 {
                         session.data(channel, vec![b'x'; 32 * 1024])?;
                     }
+                }
+                Monitor::SplitByStderr => {
+                    let reply = sample(n, line == "all", false).into_bytes();
+                    let cut = reply.len() - 4;
+                    session.data(channel, reply[..cut].to_vec())?;
+                    session.extended_data(channel, 1, b"warning: noise\n".to_vec())?;
+                    session.data(channel, reply[cut..].to_vec())?;
                 }
                 Monitor::DfHangs if line == "all" => {
                     session.data(channel, sample(n, true, true).into_bytes())?;
