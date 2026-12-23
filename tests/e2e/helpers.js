@@ -107,7 +107,9 @@ async function terminalClip(page) {
   const box = await page.locator('#terminal').boundingBox();
   const bar = page.locator('#statusbar');
   const barBox = (await bar.isVisible()) ? await bar.boundingBox() : null;
-  const bottom = barBox ? Math.min(box.y + box.height, barBox.y) : box.y + box.height;
+  // A few pixels of margin: the bar's top border (and subpixel rounding) would otherwise add a full
+  // bright row, which alone passes the usual "something was drawn" thresholds.
+  const bottom = barBox ? Math.min(box.y + box.height, Math.floor(barBox.y) - 4) : box.y + box.height;
   return { x: box.x, y: box.y, width: box.width, height: Math.max(1, bottom - box.y) };
 }
 
@@ -148,6 +150,9 @@ async function addConnection(page, name, protocol, host = 'backend', port = '', 
   if (port) await form.getByLabel('連接埠').fill(String(port));
   await form.getByLabel('帳號', { exact: true }).fill('tester');
   await form.getByLabel('密碼', { exact: true }).fill(password);
+  // Narrow layouts fold the trust and advanced column, which holds the fields filled below.
+  const extra = form.locator('#editor-extra-toggle');
+  if (await extra.isVisible() && await extra.getAttribute('aria-expanded') !== 'true') await extra.click();
   if (protocol === 'rdp') {
     // The xrdp fixture has no NLA, so the default security mode (nla) cannot reach it.
     // TLS requires a verified certificate: pin the fixture's own fingerprint unless the
