@@ -79,3 +79,98 @@ export function endpoint(connection) {
   const port = params.port || defaultPort(connection.protocol);
   return user + params.hostname + (port ? ':' + port : '');
 }
+
+// ---- Editor prefill decisions: pure functions, no DOM. Secrets never pass through here. ----
+
+export const EDITOR_MEMORY_KEY = 'cracamole.editor.v1';
+const emptyMemory = () => ({ protocol: '', users: {}, auth: 'password' });
+
+function browserStorage() {
+  try {
+    return globalThis.localStorage || null;
+  } catch {
+    return null; // storage disabled by the browser
+  }
+}
+
+/** Last used protocol, user name per protocol and SSH auth method; never fails. */
+export function readEditorMemory(storage = browserStorage()) {
+  try {
+    const data = JSON.parse(storage.getItem(EDITOR_MEMORY_KEY));
+    const users = Object.entries(data?.users || {})
+      .filter(([, user]) => typeof user === 'string' && user.length <= 255);
+    return {
+      protocol: typeof data?.protocol === 'string' ? data.protocol : '',
+      users: Object.fromEntries(users),
+      auth: data?.auth === 'key' ? 'key' : 'password',
+    };
+  } catch {
+    return emptyMemory(); // unavailable storage or damaged JSON
+  }
+}
+
+/** Only the whitelisted, non-secret fields are written. Returns false when it cannot be stored. */
+export function rememberEditor({ protocol, username, auth }, storage = browserStorage()) {
+  const memory = readEditorMemory(storage);
+  memory.protocol = protocol;
+  memory.users = { ...memory.users, [protocol]: username };
+  if (protocol === 'ssh') memory.auth = auth === 'key' ? 'key' : 'password';
+  try {
+    storage.setItem(EDITOR_MEMORY_KEY, JSON.stringify(memory));
+    return true;
+  } catch {
+    return false; // disabled or over quota: remembering is only a convenience
+  }
+}
+
+export function rememberedUser(memory, protocol) {
+  return Object.hasOwn(memory.users, protocol) ? memory.users[protocol] : '';
+}
+
+/** A port the user typed stays; an automatic (or empty) one follows the protocol. */
+export function portForProtocol(current, typed, fallback) {
+  return typed && current.trim() ? current : fallback;
+}
+
+/** A blank connection name becomes the host name, within the 120 character limit. */
+export function effectiveName(name, hostname, group = '') {
+  if (name.trim()) return name.trim();
+  const room = 120 - (group ? Array.from(group).length + 3 : 0);
+  return Array.from(hostname.trim()).slice(0, Math.max(room, 0)).join('').trim();
+}
+
+/** `configured` is the saved connection's configured_secrets, or null for a new connection. */
+export function defaultAuth(configured, remembered = 'password') {
+  if (configured) return configured.includes('private-key') ? 'key' : 'password';
+  return remembered === 'key' ? 'key' : 'password';
+}
+
+export function otherAuthSaved(configured, auth) {
+  return auth === 'key'
+    ? configured.includes('password')
+    : configured.includes('private-key') || configured.includes('passphrase');
+}
+
+/**
+ * Decides which fields a parsed quickAddress() replaces; null means "leave as it is".
+ * A user name typed by hand is only replaced when the address names one itself.
+ * port '' means "back to the protocol's default".
+ */
+export function planAddress(address, { userTyped = false, memory = emptyMemory() } = {}) {
+  if (!address?.explicit) return null;
+  const protocol = address.protocolExplicit ? address.protocol : null;
+  let username = null;
+  let domain = null;
+  if (address.username) {
+    username = address.username;
+    domain = address.domain;
+  } else if (protocol && !userTyped) {
+    username = rememberedUser(memory, protocol);
+    domain = '';
+  }
+  return {
+    protocol, username, domain,
+    hostname: address.hostname,
+    port: address.port || (protocol ? '' : null),
+  };
+}

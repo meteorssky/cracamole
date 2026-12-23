@@ -62,19 +62,25 @@ export function renderOptions(container) {
 
 const fieldsOf = section => section.fields;
 
-function isFieldSet(form, field) {
-  const control = form.elements[field.name];
-  return field.type === 'checkbox' ? control.checked : Boolean(control.value.trim());
+/** How many settings differ from their default; `valueOf(name)` is a string or a checkbox state. */
+export function countCustomized(fields, valueOf) {
+  return fields.filter(field => {
+    const value = valueOf(field.name);
+    return field.type === 'checkbox' ? value === true : Boolean(String(value ?? '').trim());
+  }).length;
 }
 
 export function updateOptionSummaries(form, protocol) {
   let total = 0;
   let anyOpen = false;
   for (const section of OPTION_SECTIONS) {
-    const count = fieldsOf(section).filter(field => isFieldSet(form, field)).length;
+    const count = countCustomized(fieldsOf(section), name => {
+      const control = form.elements[name];
+      return control.type === 'checkbox' ? control.checked : control.value;
+    });
     const badge = form.querySelector('[data-summary-for="' + section.id + '"]');
     if (badge) {
-      badge.textContent = count > 0 ? '已設定 ' + count + ' 項' : '預設';
+      badge.textContent = count > 0 ? '已自訂 ' + count + ' 項' : '預設';
       if (count > 0) badge.dataset.configured = 'true';
       else delete badge.dataset.configured;
     }
