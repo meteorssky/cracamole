@@ -137,7 +137,10 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        let error = connect_all("h", addr.port(), vec![addr], Duration::from_secs(2))
+        // Windows retries a refused SYN for about two seconds before
+        // reporting WSAECONNREFUSED, so a 2 s deadline races it and reports
+        // UPSTREAM_TIMEOUT. Leave ample room: Linux refuses instantly anyway.
+        let error = connect_all("h", addr.port(), vec![addr], Duration::from_secs(10))
             .await
             .unwrap_err();
         assert_eq!(error.status(), Status::UpstreamUnavailable);

@@ -93,12 +93,20 @@ impl Rig {
         panic!("timed out waiting for: {what}");
     }
 
+    /// True once remote text is drawn in the top `rows_px` pixel rows. The
+    /// terminal starts immediately and its first frame already paints the
+    /// cursor block in the origin cell, before the remote has printed
+    /// anything; that cell is excluded so the cursor alone never counts.
     fn ink(&self, rows_px: usize) -> bool {
+        let (cw, ch, _) = guac_terminal::FontSet::bundled().metrics(16.0);
+        let (cw, ch) = (cw as usize, ch as usize);
         (0..rows_px).any(|y| {
             (0..400).any(|x| {
-                self.replay
-                    .pixel(0, x, y)
-                    .is_some_and(|p| p != [0, 0, 0, 255] && p != [0, 0, 0, 0])
+                !(x < cw && y < ch)
+                    && self
+                        .replay
+                        .pixel(0, x, y)
+                        .is_some_and(|p| p != [0, 0, 0, 255] && p != [0, 0, 0, 0])
             })
         })
     }
