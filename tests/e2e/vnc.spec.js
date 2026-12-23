@@ -25,7 +25,7 @@ test('vnc: the editor shows macOS guidance and VNC settings, and saves only VNC 
   const form = page.locator('#connection-form');
   await selectProtocol(form, 'vnc');
   await expect(form.getByLabel('連接埠')).toHaveAttribute('placeholder', '5900');
-  await expect(form.getByText('VNC 與 macOS 螢幕共享', { exact: true })).toBeVisible();
+  await form.getByText('VNC 與 macOS 螢幕共享', { exact: true }).click();
   await expect(form.getByText('系統設定', { exact: false })).toBeVisible();
   await expect(section(form, 'VNC 畫面與剪貼簿')).toBeVisible();
   await expect(section(form, '連線控制')).toBeVisible();
@@ -41,7 +41,7 @@ test('vnc: the editor shows macOS guidance and VNC settings, and saves only VNC 
   await section(form, 'VNC 畫面與剪貼簿').click();
   await form.getByLabel('色彩深度').selectOption('16');
   await form.getByLabel('剪貼簿文字編碼').selectOption('UTF-8');
-  await form.getByRole('button', { name: '儲存連線' }).click();
+  await form.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(page.locator('#connection-editor')).not.toBeVisible();
   await expect(page.getByRole('button', { name: `連線 ${name}`, exact: true })).toBeVisible();
 

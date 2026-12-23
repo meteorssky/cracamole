@@ -184,3 +184,211 @@ textarea.input {
     grid-template-columns: 1fr;
   }
 }
+
+/* Connection editor contents. One column by default; see the container queries below. */
+.editor__columns,
+.editor__column,
+.editor__extra-body,
+.editor__identity,
+.editor__keys,
+.editor__rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--space-2);
+}
+
+.editor__columns {
+  gap: var(--space-3);
+}
+
+.editor__heading {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.editor__heading--extra,
+.editor__extra[data-open="false"] .editor__extra-body {
+  display: none;
+}
+
+.editor__toggle {
+  justify-content: flex-start;
+  min-block-size: var(--tap);
+}
+
+.editor__toggle::before {
+  content: "▸";
+}
+
+.editor__toggle[aria-expanded="true"]::before {
+  content: "▾";
+}
+
+.editor .input {
+  min-block-size: 2.25rem;
+  padding-block: var(--space-1);
+}
+
+.editor .protocol-segment__label {
+  min-block-size: 2.25rem;
+}
+
+.field__required {
+  color: var(--text-danger);
+}
+
+.editor__line,
+.editor__fingerprint {
+  overflow-wrap: anywhere;
+}
+
+.editor__endpoint {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6rem auto;
+  align-items: start;
+  gap: var(--space-2);
+}
+
+/* Lines the button up with the inputs, below their labels. */
+.editor__probe {
+  margin-block-start: calc(var(--text-sm) * var(--leading) + var(--space-1));
+  min-block-size: 2.25rem;
+}
+
+.editor__identity .btn {
+  justify-self: start;
+}
+
+.editor__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  align-content: start;
+  gap: var(--space-2);
+}
+
+.editor__keys,
+.editor__full {
+  grid-column: 1 / -1;
+}
+
+/* Advanced settings are compact rows rather than cards. */
+.editor__rows .options {
+  gap: 0;
+}
+
+.editor__rows .group--details {
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: inset 0 -1px var(--border); /* a divider that adds no height to the 44px row */
+}
+
+.editor__rows summary {
+  min-block-size: 2.5rem;
+}
+
+.editor__rows summary::before {
+  content: "▸";
+  color: var(--text-muted);
+}
+
+.editor__rows details[open] > summary::before {
+  content: "▾";
+}
+
+.editor__rows summary > span:first-of-type {
+  margin-inline-end: auto;
+}
+
+.editor__rows details > :last-child {
+  padding-block-end: var(--space-3);
+}
+
+.editor__rows details[open] > summary {
+  margin-block-end: var(--space-2);
+}
+
+@media (pointer: coarse) {
+  .editor .input,
+  .editor .protocol-segment__label,
+  .editor__probe {
+    min-block-size: var(--tap);
+  }
+
+  .editor .check {
+    min-block-size: var(--tap);
+  }
+
+  .editor__rows summary {
+    min-block-size: var(--tap);
+  }
+}
+
+@container editor (min-width: 36rem) {
+  .editor__pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-3);
+  }
+
+  .editor__pair[data-auth="true"] .editor__secret {
+    grid-column: 1 / -1;
+  }
+}
+
+@container editor (min-width: 56rem) {
+  .editor__columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-5);
+  }
+
+  .editor__extra {
+    border-inline-start: 1px solid var(--border);
+    padding-inline-start: var(--space-5);
+  }
+
+  .editor__toggle {
+    display: none;
+  }
+
+  .editor__heading--extra {
+    display: block;
+  }
+
+  .editor__extra[data-open] .editor__extra-body {
+    display: grid;
+  }
+}
+
+/* The same breakpoints by window width for engines without container queries. */
+@supports not (container-type: inline-size) {
+  @media (min-width: 38rem) {
+    .editor__pair {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .editor__pair[data-auth="true"] .editor__secret {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (min-width: 58rem) {
+    .editor__columns {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .editor__toggle {
+      display: none;
+    }
+
+    .editor__heading--extra {
+      display: block;
+    }
+
+    .editor__extra[data-open] .editor__extra-body {
+      display: grid;
+    }
+  }
+}

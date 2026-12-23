@@ -88,7 +88,7 @@ test('ui: first run guides to the first host and opens the editor for the chosen
   await expect(form.getByLabel('網域（可選）')).toBeVisible();
   await expect(form.getByLabel('安全性')).toHaveValue('nla');
   await expect(form.getByLabel('主機金鑰（known_hosts）')).toBeHidden();
-  await expect(form.getByLabel('連接埠')).toHaveAttribute('placeholder', '3389');
+  await expect(form.getByLabel('連接埠')).toHaveValue('3389');
 });
 
 test('ui: 1080p library shows at least 15 hosts across four groups', async ({ page }) => {
@@ -171,10 +171,10 @@ test('ui: add a host from a collapsed group without changing its expansion state
   const editor = page.getByRole('dialog', { name: '新增連線' });
   await expect(editor.getByLabel('所屬群組（選填）')).toHaveValue(group);
   await expect(editor.getByLabel('連線名稱')).toHaveValue('');
-  await expect(editor.getByLabel('連線名稱')).toBeFocused();
+  await expect(editor.getByLabel('主機名稱或 IP')).toBeFocused();
   await editor.getByLabel('連線名稱').fill('node-02');
   await editor.getByLabel('主機名稱或 IP').fill('other.invalid');
-  await editor.getByRole('button', { name: '儲存連線', exact: true }).click();
+  await editor.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(editor).toBeHidden();
   await expect(page.getByText(`${group}（2）`, { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: `連線 ${group} / node-02` })).toBeHidden();
@@ -193,7 +193,7 @@ test('ui: group field edits the compatible name prefix', async ({ page }) => {
   await expect(editor.locator(`#editor-group-options option[value=${JSON.stringify(original.split(' / ')[0])}]`)).toHaveCount(1);
   await group.fill('新群組');
   const request = page.waitForRequest(req => req.method() === 'PUT' && req.url().includes('/api/connections/'));
-  await editor.getByRole('button', { name: '儲存連線', exact: true }).click();
+  await editor.getByRole('button', { name: '儲存', exact: true }).click();
   expect((await request).postDataJSON().name).toBe('新群組 / 主機');
   await expect(editor).toBeHidden();
 });
@@ -412,6 +412,7 @@ test('ui: host paste splits address and a blank name is generated without readin
   await expect(form.getByLabel('帳號', { exact: true })).toHaveValue('ubuntu');
   await expect(form.getByLabel('連接埠')).toHaveValue('2222');
   await form.getByLabel('密碼', { exact: true }).fill('未保存的 SSH 密碼');
+  await form.getByRole('radio', { name: '私鑰驗證' }).check({ force: true });
   await form.getByLabel('私鑰（可選）').fill('未保存的私鑰');
   await form.getByLabel('私鑰密語').fill('未保存的密語');
   await paste('rdp://Alice@[2001:db8::4]:3390');
@@ -435,9 +436,10 @@ test('ui: host paste splits address and a blank name is generated without readin
   await expect(form.getByLabel('帳號', { exact: true })).toHaveValue('bob');
   await expect(hostname).toHaveValue('new.example');
   await paste('rdp://blank.example');
-  await expect(form.getByLabel('網域')).toHaveValue('');
-  await expect(form.getByLabel('帳號', { exact: true })).toHaveValue('');
-  await expect(form.getByLabel('連接埠')).toHaveValue('');
+  // An address without a user name keeps the one already entered; the port returns to the default.
+  await expect(form.getByLabel('網域')).toHaveValue('other');
+  await expect(form.getByLabel('帳號', { exact: true })).toHaveValue('bob');
+  await expect(form.getByLabel('連接埠')).toHaveValue('3389');
   await paste('rdp://alice%3Asecret@other.example');
   await expect(hostname).toHaveValue('blank.example');
   await expect(form.getByText('連線位址不可包含密碼，請在密碼欄位輸入。')).toBeVisible();
@@ -447,8 +449,8 @@ test('ui: host paste splits address and a blank name is generated without readin
   await expect(hostname).toHaveValue('2001:db8::4');
   await expect(form.getByText('連線位址不可包含密碼，請在密碼欄位輸入。')).toBeVisible();
   const request = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/connections'));
-  await form.getByRole('button', { name: '儲存連線', exact: true }).click();
-  expect((await request).postDataJSON().name).toBe('Alice@2001:db8::4');
+  await form.getByRole('button', { name: '儲存', exact: true }).click();
+  expect((await request).postDataJSON().name).toBe('2001:db8::4');
   await expect(form).toBeHidden();
 });
 
@@ -497,7 +499,7 @@ test('ui: duplicating a host omits secrets and drops trust only when its destina
     await expect(dialog.getByLabel('密碼', { exact: true })).toHaveValue('');
     if (changed) await host.fill('new.example');
     const request = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/connections'));
-    await dialog.getByRole('button', { name: '儲存連線', exact: true }).click();
+    await dialog.getByRole('button', { name: '儲存', exact: true }).click();
     const body = (await request).postDataJSON();
     expect(body.params.password).toBeUndefined();
     expect(body.params['private-key']).toBeUndefined();
@@ -526,7 +528,7 @@ test('ui: RDP clone retains its certificate only for the same destination', asyn
     if (change === 'port') await dialog.getByLabel('連接埠').fill('3390');
     if (change === 'protocol') await selectProtocol(dialog, 'ssh');
     const request = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/api/connections'));
-    await dialog.getByRole('button', { name: '儲存連線', exact: true }).click();
+    await dialog.getByRole('button', { name: '儲存', exact: true }).click();
     const body = (await request).postDataJSON();
     expect(body.params.password).toBeUndefined();
     if (change === 'same') expect(body.params['server-cert-sha256']).toBe(pin);
@@ -554,14 +556,11 @@ test('ui: the editor shows only the fields of the selected protocol and explains
   await protocol.selectOption('ssh');
 
   // each mistake is reported next to its field, marks it invalid and moves focus there
-  const save = form.getByRole('button', { name: '儲存連線' });
-  await save.click();
-  await expect(form.getByText('請輸入 1 到 120 個字元的連線名稱。')).toBeVisible();
-  await expect(form.getByLabel('連線名稱')).toHaveAttribute('aria-invalid', 'true');
-  await expect(form.getByLabel('連線名稱')).toBeFocused();
-  await form.getByLabel('連線名稱').fill('validation check');
-  await save.click();
+  const save = form.getByRole('button', { name: '儲存', exact: true });
+  await save.click(); // a blank name is allowed, the host is not
   await expect(form.getByText('請填寫主機名稱或 IP（最長 255 字元）。')).toBeVisible();
+  await expect(form.getByLabel('主機名稱或 IP')).toHaveAttribute('aria-invalid', 'true');
+  await expect(form.getByLabel('主機名稱或 IP')).toBeFocused();
   await form.getByLabel('主機名稱或 IP').fill('example.invalid');
   await form.getByLabel('連接埠').fill('70000');
   await save.click();
@@ -588,7 +587,7 @@ test('ui: connection editor remains accessible for all protocols and themes', as
     await dialog.getByLabel('連線名稱').fill('accessibility');
     await dialog.getByLabel('主機名稱或 IP').fill('example.invalid');
     await dialog.getByLabel('連接埠').fill('70000');
-    await dialog.getByRole('button', { name: '儲存連線', exact: true }).click();
+    await dialog.getByRole('button', { name: '儲存', exact: true }).click();
     await expect(dialog.getByLabel('連接埠')).toHaveAttribute('aria-invalid', 'true');
     await expectAccessible(page, `${theme} 編輯器驗證錯誤`);
   }
@@ -718,7 +717,7 @@ test('ui: advanced settings are saved, restored, and dropped when the protocol c
   await form.getByLabel('捲動緩衝（行數）').fill('5000');
   await section(form, '連線控制').click();
   await form.getByRole('checkbox', { name: /唯讀/ }).check();
-  await form.getByRole('button', { name: '儲存連線' }).click();
+  await form.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(page.locator('#connection-editor')).not.toBeVisible();
 
   const stored = async () => (await (await page.request.get('api/connections')).json()).find(c => c.name === name);
@@ -737,7 +736,7 @@ test('ui: advanced settings are saved, restored, and dropped when the protocol c
   await selectProtocol(form, 'rdp');
   await section(form, 'RDP 畫面與效能').click();
   await form.getByRole('checkbox', { name: '顯示桌布' }).check();
-  await form.getByRole('button', { name: '儲存連線' }).click();
+  await form.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(page.locator('#connection-editor')).not.toBeVisible();
   params = (await stored()).params;
   expect(params['enable-wallpaper']).toBe('true');
@@ -754,7 +753,7 @@ test('ui: an invalid advanced value is explained next to its field, even inside 
   await section(form, '連線控制').click();
   await form.getByLabel('連線逾時（秒）').fill('999');
   await section(form, '連線控制').click(); // collapse again
-  await form.getByRole('button', { name: '儲存連線' }).click();
+  await form.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(form.getByText('連線逾時（秒）須為 1 到 120 的整數，或留空使用預設值。')).toBeVisible();
   await expect(form.getByLabel('連線逾時（秒）')).toHaveAttribute('aria-invalid', 'true');
 
@@ -779,7 +778,7 @@ test('ui: collapsible menus, maximized stage, dense option summaries and live st
   await expect(section(form, '終端機外觀與輸入')).toContainText('預設');
   await section(form, '終端機外觀與輸入').click();
   await form.getByLabel('字型大小（pt）').fill('16');
-  await expect(section(form, '終端機外觀與輸入')).toContainText('已設定 1 項');
+  await expect(section(form, '終端機外觀與輸入')).toContainText('已自訂 1 項');
   await expect(form.locator('#options-summary')).toHaveText('進階設定（已自訂 1 項）');
   await form.getByRole('button', { name: '全部收合' }).click();
   await expect(form.getByLabel('字型大小（pt）')).toBeHidden();

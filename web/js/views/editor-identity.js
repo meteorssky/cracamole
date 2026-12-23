@@ -6,6 +6,7 @@ import { defaultPort, identityKind } from '../util/protocols.js';
 import { confirmAction } from '../ui/dialog.js';
 
 let getEditing = () => null;
+let revealTrust = () => {};
 let generation = 0;
 let busy = false;
 
@@ -35,6 +36,7 @@ export function refreshEditorIdentity() {
   const view = snapshot(connection);
   const supported = identityKind(view.protocol);
   $('editor-identity-section').hidden = !supported;
+  $('editor-identity-probe').hidden = !supported;
   $('editor-identity-probe').disabled = busy || !supported || !validEndpoint(view);
 }
 
@@ -44,8 +46,9 @@ function validEndpoint(view) {
     && Number(view.port) >= 1 && Number(view.port) <= 65535;
 }
 
-export function initEditorIdentity(current) {
+export function initEditorIdentity(current, reveal = () => {}) {
   getEditing = current;
+  revealTrust = reveal;
   const form = $('connection-form');
   const dialog = $('connection-editor');
   const result = $('editor-identity-result');
@@ -82,6 +85,7 @@ export function initEditorIdentity(current) {
       }
     }
     const field = form.elements[now.protocol === 'ssh' ? 'host-key' : 'server-cert-sha256'];
+    revealTrust();
     field.value = candidate.value;
     field.dispatchEvent(new Event('input', { bubbles: true }));
     result.hidden = false;
@@ -115,6 +119,7 @@ export function initEditorIdentity(current) {
           result.textContent = '探測目的地已變更，請重新操作。';
           return;
         }
+        revealTrust();
         const fingerprint = ssh ? identity.fingerprint : formatFingerprint(identity.sha256);
         const rejected = ssh && identity.trusted && !identity.matches;
         result.textContent = rejected
@@ -150,6 +155,7 @@ export function initEditorIdentity(current) {
         result.textContent = '已保存的目的地已變更，請重新開啟編輯器。';
         return;
       }
+      revealTrust();
       const trusted = ssh ? identity.trusted : Boolean(identity.pinned);
       const matches = ssh ? identity.matches : identity.matches_pin;
       const state = trusted ? (matches ? '與已保存的信任相符' : '與已保存的信任不符，請勿直接信任') : '尚未保存信任';

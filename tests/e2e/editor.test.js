@@ -35,6 +35,7 @@ function createEditorDom() {
     'login-success-regex': createField(),
     'login-failure-regex': createField(),
     domain: createField(),
+    auth: createField('password'),
     security: createField('nla'),
     'ignore-cert': createField(),
     'server-cert-sha256': createField(),
@@ -71,6 +72,7 @@ function createEditorDom() {
       }
       fields.protocol.value = 'ssh';
       fields.security.value = 'nla';
+      fields.auth.value = 'password';
     },
     querySelector() {
       return null;
@@ -91,6 +93,7 @@ function createEditorDom() {
     querySelector() {
       return null;
     },
+    setAttribute() {},
   });
 
   const nodes = new Map([
@@ -103,6 +106,13 @@ function createEditorDom() {
     ['f-port', node()],
     ['hint-password', node()],
     ['hint-private-key', node()],
+    ['hint-other-auth', node()],
+    ['name-preview', node()],
+    ['editor-account', node()],
+    ['password-field', node()],
+    ['key-fields', node()],
+    ['editor-extra', node()],
+    ['editor-extra-toggle', node()],
     ['clear-secrets-row', node()],
     ['options-summary', node()],
     ['collapse-options', node()],

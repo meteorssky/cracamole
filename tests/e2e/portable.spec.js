@@ -81,7 +81,7 @@ test('portable settings can be reviewed and saved without clipboard access', asy
   await expect(editor.locator('[name="name"]')).toHaveValue(names[0]);
   await expect(editor.locator('[name="hostname"]')).toHaveValue('example.test');
   await expect(editor.locator('[name="password"]')).toHaveValue('');
-  await editor.getByRole('button', { name: '儲存連線', exact: true }).click();
+  await editor.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(editor).toBeHidden();
   await page.getByRole('button', { name: '更多操作' }).click();
   await page.getByRole('button', { name: '匯入設定' }).click();

@@ -207,3 +207,75 @@
     max-block-size: 100dvh;
   }
 }
+
+/* Connection editor frame: the head and footer stay put, only the body scrolls. */
+.dialog--editor {
+  inline-size: min(64rem, calc(100vw - 1.5rem));
+  max-inline-size: calc(100vw - 1.5rem);
+}
+
+/* The layout follows the dialog's own width, not the window's. */
+.editor {
+  container: editor / inline-size;
+}
+
+.dialog--editor .dialog__head,
+.dialog--editor .dialog__footer {
+  flex: none;
+  padding-block: var(--space-2);
+}
+
+.dialog--editor .dialog__body {
+  display: block;
+  overscroll-behavior: contain;
+  padding-block: var(--space-3);
+}
+
+.editor__error {
+  flex: none;
+  margin-inline: var(--space-5);
+  margin-block-end: var(--space-2);
+}
+
+.editor__duplicate {
+  margin-inline-end: auto;
+}
+
+@media (max-width: 640px) {
+  .dialog.dialog--editor {
+    inset: 0;
+    margin: 0;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    block-size: 100dvh;
+    max-block-size: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .dialog--editor .dialog__form {
+    block-size: 100dvh;
+    max-block-size: 100dvh;
+  }
+
+  .dialog--editor .dialog__head {
+    padding-block-start: max(var(--space-2), env(safe-area-inset-top));
+    padding-inline: max(var(--space-4), env(safe-area-inset-left))
+      max(var(--space-4), env(safe-area-inset-right));
+  }
+
+  .dialog--editor .dialog__body {
+    padding-inline: max(var(--space-4), env(safe-area-inset-left))
+      max(var(--space-4), env(safe-area-inset-right));
+  }
+
+  .dialog--editor .dialog__footer {
+    padding-block-end: max(var(--space-2), env(safe-area-inset-bottom));
+    padding-inline: max(var(--space-4), env(safe-area-inset-left))
+      max(var(--space-4), env(safe-area-inset-right));
+  }
+
+  body:has(.dialog--editor[open]) {
+    overflow: hidden;
+  }
+}

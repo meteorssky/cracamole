@@ -21,7 +21,7 @@ test('local RDP editor probes and explicitly pins the fixture certificate', asyn
   await editor.getByRole('button', { name: '已核對，填入信任設定' }).click();
   await page.getByRole('dialog', { name: '確認主機身分' }).getByRole('button', { name: '已核對，填入設定' }).click();
   await expect(editor.locator('[name="server-cert-sha256"]')).toHaveValue(process.env.CRACAMOLE_LOCAL_RDP_FINGERPRINT);
-  await editor.getByRole('button', { name: '儲存連線', exact: true }).click();
+  await editor.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(editor).toBeHidden();
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
   await cardAction(page, name, `編輯 ${name}`);
