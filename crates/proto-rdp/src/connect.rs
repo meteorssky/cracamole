@@ -4,8 +4,8 @@ use crate::settings::{CertPin, RdpSettings, Security};
 use guac_session::{SessionError, Status};
 use ironrdp_connector::sspi::generator::NetworkRequest;
 use ironrdp_connector::{
-    ClientConnector, Config, ConnectionOutcome, ConnectionResult, ConnectorError, Credentials,
-    DesktopSize,
+    AudioPlaybackMode, ClientConnector, Config, ConnectionOutcome, ConnectionResult,
+    ConnectorError, Credentials, DesktopSize,
 };
 use ironrdp_displaycontrol::client::DisplayControlClient;
 use ironrdp_dvc::DrdynvcClient;
@@ -33,6 +33,59 @@ impl NetworkClient for NoNetwork {
     }
 }
 
+/// Same sequence as `ironrdp_tokio::connect_finalize` (NTLM CredSSP when negotiated, then the
+/// connection sequence, refusing every multitransport request with `E_ABORT`).
+///
+/// Since ironrdp-async 0.13 that helper routes the multitransport refusal through an internal
+/// `AsyncFnMut` closure whose future rustc cannot prove `Send` for every lifetime, which makes
+/// the whole RDP session future non-`Send`. These steps are the helper's own public building
+/// blocks, so the wire behavior is unchanged.
+async fn finalize(
+    _upgraded: ironrdp_tokio::Upgraded,
+    mut connector: ClientConnector,
+    framed: &mut Framed,
+    server_name: ironrdp_connector::ServerName,
+    server_public_key: Vec<u8>,
+) -> Result<ConnectionOutcome, ConnectorError> {
+    use ironrdp_connector::credssp::{CredsspAuth, CredsspSequence};
+    use ironrdp_connector::MultitransportResult;
+    use ironrdp_pdu::rdp::multitransport::MultitransportResponsePdu;
+
+    let mut buf = ironrdp_core::WriteBuf::new();
+    if connector.should_perform_credssp() {
+        let (sequence, ts_request) = CredsspSequence::init_for_connector(
+            &connector,
+            server_name,
+            server_public_key,
+            CredsspAuth::Ntlm,
+        )?;
+        let sequence = ironrdp_tokio::perform_credssp_with_context(
+            framed,
+            &mut NoNetwork,
+            &mut buf,
+            sequence,
+            ts_request,
+        )
+        .await?;
+        connector.complete_credssp(sequence)?;
+    }
+    loop {
+        if connector.should_perform_multitransport() {
+            ironrdp_tokio::complete_multitransport(
+                &mut connector,
+                framed,
+                MultitransportResult::Failure(MultitransportResponsePdu::E_ABORT),
+            )
+            .await?;
+            continue;
+        }
+        ironrdp_tokio::single_sequence_step(framed, &mut connector, &mut buf).await?;
+        if let Some(outcome) = connector.state.take_outcome() {
+            return Ok(outcome);
+        }
+    }
+}
+
 fn performance(s: &RdpSettings) -> PerformanceFlags {
     let mut flags = PerformanceFlags::empty();
     if !s.wallpaper {
@@ -55,6 +108,9 @@ fn performance(s: &RdpSettings) -> PerformanceFlags {
     flags
 }
 
+// ironrdp 0.14 deprecates `enable_audio_playback`, but a struct literal must still set it;
+// `audio_playback_mode` takes precedence.
+#[allow(deprecated)]
 pub fn build_config(s: &RdpSettings, width: u32, height: u32) -> Config {
     Config {
         desktop_size: DesktopSize {
@@ -97,14 +153,18 @@ pub fn build_config(s: &RdpSettings, width: u32, height: u32) -> Config {
         autologon: !s.username.is_empty(),
         enable_audio_playback: false,
         enable_audio_capture: false,
+        redirect_multiple_audio_devices: false,
+        audio_playback_mode: Some(AudioPlaybackMode::Disabled),
         performance_flags: performance(s),
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
+        dynamic_time_zone: None,
         compression_type: None,
         enable_server_pointer: true,
         pointer_software_rendering: true,
         multitransport_flags: None,
         support_dyn_vc_gfx_protocol: false,
+        rdp_version: ironrdp_pdu::gcc::RdpVersion::V5_PLUS,
     }
 }
 
@@ -281,14 +341,12 @@ pub async fn establish(
         .to_vec();
 
     let mut framed = TokioFramed::new(tls);
-    let outcome = ironrdp_tokio::connect_finalize(
+    let outcome = finalize(
         upgraded,
         connector,
         &mut framed,
-        &mut NoNetwork,
         s.hostname.clone().into(),
         server_public_key,
-        None,
     )
     .await
     .map_err(|e| {

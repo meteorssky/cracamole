@@ -10,7 +10,12 @@ guac-terminal = { path = "../guac-terminal" }
 guac-protocol = { path = "../guac-protocol" }
 tokio.workspace = true
 tracing.workspace = true
-russh = { version = "0.65", default-features = false, features = ["ring", "flate2", "rsa"] }
+# russh 0.67 split algorithms into optional features; these reproduce exactly what 0.65 built in
+# (AES-CBC/CTR/GCM, DH/ECDH/ML-KEM key exchange, RSA/ECDSA keys, encrypted private keys, SHA-1).
+russh = { version = "0.67", default-features = false, features = [
+    "ring", "flate2", "key-rsa", "key-ecdsa", "key-encryption", "hash-sha1",
+    "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem",
+] }
 hmac = "0.13"
 sha1 = "0.11"
 base64 = "0.23"

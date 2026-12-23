@@ -27,5 +27,10 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.12", features = ["test-support"] }
-russh = { version = "0.65", default-features = false, features = ["ring", "flate2", "rsa"] }
+# russh 0.67 split algorithms into optional features; these reproduce exactly what 0.65 built in
+# (AES-CBC/CTR/GCM, DH/ECDH/ML-KEM key exchange, RSA/ECDSA keys, encrypted private keys, SHA-1).
+russh = { version = "0.67", default-features = false, features = [
+    "ring", "flate2", "key-rsa", "key-ecdsa", "key-encryption", "hash-sha1",
+    "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem",
+] }
 rand = "0.10"
