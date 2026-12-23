@@ -3,7 +3,7 @@ import { defaultPort, endpoint, protocolLabel, quickAddress } from '../util/prot
 import { setDrawerOpen } from './drawer.js';
 
 let connections = [];
-let active = { id: null, dot: 'idle', text: '' };
+let currentId = null; // 目前顯示中的工作階段；同時可能有多條連線
 const recentUsed = new Map();
 const statuses = new Map();
 let pinned = new Set();
@@ -133,7 +133,7 @@ function updateGroupToggle() {
 
 function renderRecent() {
   const recent = sorted(connections.filter(connection =>
-    connection.id !== active.id && recentUsed.has(connection.id),
+    connection.id !== currentId && recentUsed.has(connection.id),
   )).slice(0, 2);
   const nav = $('recent-connections');
   nav.hidden = recent.length === 0;
@@ -148,7 +148,7 @@ function renderRecent() {
 function card(connection, inPinnedGroup) {
   // The open button's visible text is just the name (its accessible name "連線 <name>" contains it).
   // The badge and endpoint sit beside it; CSS stretches the button over the whole card.
-  const isCurrent = connection.id === active.id;
+  const isCurrent = connection.id === currentId;
   const status = statuses.get(connection.id) || { dot: 'idle', text: '未連線' };
   const statusBadge = el(
           'span',
@@ -342,13 +342,15 @@ export function setConnections(list) {
   renderLibrary();
 }
 
-export function setActive(id, dot = 'idle', text = '') {
-  if (active.id && active.id !== id && ['connected', 'connecting'].includes(active.dot)) {
-    statuses.set(active.id, { dot: 'closed', text: '連線已結束' });
-  }
-  if (id && dot === 'connecting') rememberRecent(id);
-  if (id && text) statuses.set(id, { dot, text });
-  active = { id, dot, text };
+// 每條工作階段的狀態變化都會進來，彼此獨立。
+export function setSessionStatus(id, dot = 'idle', text = '') {
+  if (dot === 'connecting') rememberRecent(id);
+  if (text) statuses.set(id, { dot, text });
+  renderLibrary();
+}
+
+export function setCurrent(id) {
+  currentId = id;
   renderLibrary();
 }
 
@@ -450,7 +452,8 @@ export function initLibrary(callbacks) {
     if (!shortcut && !slash) return;
     if ($('workspace').hidden || document.querySelector('dialog[open]')) return;
     const tag = document.activeElement?.tagName;
-    if (slash && (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || document.activeElement === $('terminal'))) return;
+    if (slash && (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || document.activeElement === $('terminal') ||
+      document.activeElement?.classList.contains('terminal-pane'))) return;
     event.preventDefault();
     if (shortcut) event.stopPropagation();
     setDrawerOpen(true);

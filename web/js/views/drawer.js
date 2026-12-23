@@ -38,6 +38,11 @@ export function isChromeCollapsed() {
   return $('workspace').dataset.chrome === 'collapsed';
 }
 
+// 有工作階段時，鍵盤焦點要交給顯示中的畫面，而不是外層容器。
+function focusStage() {
+  ($('terminal').querySelector('.terminal-pane:not([hidden])') || $('terminal')).focus();
+}
+
 export function initDrawer() {
   $('toggle-library').addEventListener('click', () => setDrawerOpen(!isDrawerOpen()));
   $('close-library').addEventListener('click', () => {
@@ -59,11 +64,11 @@ export function initDrawer() {
   });
   $('collapse-chrome').addEventListener('click', () => {
     setChromeCollapsed(true);
-    $('terminal').focus();
+    focusStage();
   });
   $('expand-chrome').addEventListener('click', () => {
     setChromeCollapsed(false);
-    $('terminal').focus();
+    focusStage();
   });
   $('toggle-fullscreen').addEventListener('click', async () => {
     try {

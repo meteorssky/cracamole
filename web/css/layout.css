@@ -182,6 +182,76 @@ body {
   max-inline-size: 12rem;
 }
 
+/* ---- 工作階段分頁列 ---- */
+
+.session-tabs {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  overflow-x: auto;
+  background: var(--surface-raised);
+  border-block-end: 1px solid var(--border);
+}
+
+/* 最大畫面時一併隱藏。 */
+.workspace[data-chrome="collapsed"] .session-tabs {
+  display: none;
+}
+
+.session-tab {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  max-inline-size: 16rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+}
+
+.session-tab[data-active] {
+  background: var(--surface-sunken);
+  border-color: var(--border-strong);
+  box-shadow: inset 0 -2px 0 var(--focus);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.session-tab .btn {
+  color: inherit;
+  font-weight: inherit;
+}
+
+.session-tab__select {
+  min-inline-size: 0;
+}
+
+.session-tab__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-tab__close {
+  flex: none;
+  min-inline-size: 2rem;
+}
+
+@media (pointer: coarse) {
+  .session-tab__close {
+    min-inline-size: var(--tap);
+  }
+}
+
+/* 覆蓋層、剪貼簿與輔助鍵只蓋住分頁列以下的區域。 */
+.stage__body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
 .terminal {
   position: relative;
   flex: 1;
@@ -191,8 +261,17 @@ body {
   isolation: isolate; /* keeps Guacamole's negative-z canvas above the background */
 }
 
-.terminal:focus-visible {
+.terminal:focus-visible,
+.terminal-pane:focus-visible {
   outline-offset: -2px;
+}
+
+/* 每條工作階段一個畫面，非作用中者以 hidden 屬性隱藏。 */
+.terminal-pane {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  isolation: isolate;
 }
 
 .terminal-ime {

@@ -8,10 +8,12 @@ import { toast } from './ui/toast.js';
 import { initDrawer, setDrawerOpen } from './views/drawer.js';
 import { duplicateConnection, openEditor, openGroupEditor, openQuickEditor, initEditor } from './views/editor.js';
 import { clearPortable, initPortable, openPortableExport } from './views/portable.js';
-import { initLibrary, renameGroupState, setActive, setConnections } from './views/library.js';
+import { initLibrary, renameGroupState, setConnections, setCurrent, setSessionStatus } from './views/library.js';
 import { hideLogin, initLogin, showLogin } from './views/login.js';
 import { initLogs, openLogs } from './views/logs.js';
-import { activeConnectionId, closeSession, initStage, openSession, showEmptyGuidance } from './views/stage.js';
+import {
+  closeAllSessions, closeSessionFor, hasSession, initStage, openSession, showEmptyGuidance,
+} from './views/stage.js';
 
 async function refreshConnections() {
   const list = await api('/connections');
@@ -62,7 +64,7 @@ function leaveWorkspace(notice) {
   state.set('loggedIn', false);
   clearPortable();
   if ($('rename-group-dialog').open) $('rename-group-dialog').close();
-  closeSession();
+  closeAllSessions();
   setConnections([]);
   showLogin(notice);
 }
@@ -76,7 +78,7 @@ async function deleteConnection(connection) {
   if (!confirmed) return;
   try {
     await api('/connections/' + connection.id, { method: 'DELETE' });
-    if (activeConnectionId() === connection.id) closeSession();
+    if (hasSession(connection.id)) closeSessionFor(connection.id);
     await refreshConnections();
     toast('已刪除「' + connection.name + '」');
   } catch (error) {
@@ -175,7 +177,8 @@ async function boot() {
   });
   initStage({
     onEdit: connection => openEditor(connection),
-    onActive: (id, dot, text) => setActive(id, dot, text),
+    onStatus: setSessionStatus,
+    onCurrent: setCurrent,
     onTrusted: async connection => {
       await refreshConnections();
       openSession(connection);

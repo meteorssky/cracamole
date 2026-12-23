@@ -5,23 +5,36 @@ import { endpoint, identityKind, protocolLabel } from '../util/protocols.js';
 import { createSession, loadGuacamole } from '../session/guac.js';
 import { CTRL_ALT_DEL, KEYS } from '../session/keys.js';
 import { toast } from '../ui/toast.js';
+import { currentAfterClose, reopenAction, tabForKey } from '../state.js';
 import { confirmAction } from '../ui/dialog.js';
 import { setChromeCollapsed, setDrawerOpen, setDrawerOverlay } from './drawer.js';
 
-let current = null; // { connection, session, attempt, identity }
-let attempts = 0;
+// 每條連線一個 entry：{ id, connection, session, identity, state, status, overlay,
+// keybar, modifiers, clipboard, pane, tab }。畫面上的共用元件只反映 current。
+const sessions = new Map();
+let current = null;
 let confirmationPending = false;
-let hooks = { onEdit: () => {}, onActive: () => {}, onTrusted: () => {} };
+let hooks = { onEdit: () => {}, onStatus: () => {}, onCurrent: () => {}, onTrusted: () => {} };
 
-function setStatus(text, dotState) {
+// entry 尚未被關閉或重建；非同步結果回來時用它判斷是否仍有效。
+const alive = entry => sessions.get(entry.id) === entry;
+
+function applyStatus({ text, dot }) {
   $('terminal-status').textContent = text;
-  for (const id of ['status-dot', 'chip-dot', 'pill-dot', 'overlay-dot']) $(id).dataset.state = dotState;
+  for (const id of ['status-dot', 'chip-dot', 'pill-dot', 'overlay-dot']) $(id).dataset.state = dot;
   $('overlay-state').textContent = text;
   $('pill-status').textContent = text;
-  hooks.onActive(current?.connection.id ?? null, dotState, text);
 }
 
-function setControls(connected) {
+function setStatus(entry, text, dot) {
+  entry.status = { text, dot };
+  paintTabs();
+  hooks.onStatus(entry.id, dot, text);
+  if (entry === current) applyStatus(entry.status);
+}
+
+function setControls() {
+  const connected = current?.state === 'connected';
   for (const id of ['toggle-clipboard', 'toggle-keybar', 'collapse-chrome']) $(id).disabled = !connected;
   const params = current?.connection.params || {};
   const canPaste = connected && params['read-only'] !== 'true' && params['disable-paste'] !== 'true';
@@ -46,10 +59,15 @@ function pasteFromPanel() {
   }
 }
 
-function showOverlay({
+function renderOverlay(spec) {
+  if (!spec) {
+    $('overlay').hidden = true;
+    return;
+  }
+  const {
   connecting = false, title, detail = '', tone = 'neutral',
   canRetry = false, canEdit = false, canTrust = false, identity = null,
-}) {
+  } = spec;
   $('overlay-spinner').hidden = !connecting;
   const heading = $('overlay-title');
   heading.textContent = title;
@@ -69,8 +87,9 @@ function showOverlay({
   $('overlay').setAttribute('role', tone === 'error' ? 'alert' : 'status');
 }
 
-function hideOverlay() {
-  $('overlay').hidden = true;
+function setOverlay(entry, spec) {
+  entry.overlay = spec;
+  if (entry === current) renderOverlay(spec);
 }
 
 function renderKeybar(modifiers = { ctrl: false, alt: false }) {
@@ -100,39 +119,45 @@ function setKeybarVisible(visible) {
   $('toggle-keybar').setAttribute('aria-pressed', String(visible));
 }
 
-function onSessionState(connection, state, info) {
-  if (!current || current.connection.id !== connection.id) return;
-  current.state = state;
+function onSessionState(entry, state, info) {
+  if (!alive(entry)) return;
+  const { connection } = entry;
+  entry.state = state;
   if (state === 'connecting') {
-    setStatus('正在連線…', 'connecting');
-    showOverlay({ connecting: true, title: '正在連線到 ' + connection.name + '…' });
+    setStatus(entry, '正在連線…', 'connecting');
+    setOverlay(entry, { connecting: true, title: '正在連線到 ' + connection.name + '…' });
     return;
   }
   if (state === 'connected') {
-    hideOverlay();
-    setStatus('已連線', 'connected');
-    setControls(true);
-    current.session.focus();
+    setOverlay(entry, null);
+    setStatus(entry, '已連線', 'connected');
+    if (entry === current) {
+      setControls();
+      entry.session.focus();
+    }
     return;
   }
-  setControls(false);
-  setKeybarVisible(false);
-  setChromeCollapsed(false);
+  // 背景分頁只更新自己的狀態，不動前景的控制項、焦點與版面。
+  entry.keybar = false;
+  if (entry === current) {
+    setControls();
+    setKeybarVisible(false);
+    setChromeCollapsed(false);
+  }
   if (info.reason === 'user') {
-    setStatus('未連線', 'idle');
+    setStatus(entry, '未連線', 'idle');
     return;
   }
-  setStatus(info.status, info.tone === 'error' ? 'error' : 'closed');
-  showOverlay(explainMissingCredentials(connection, info));
+  setStatus(entry, info.status, info.tone === 'error' ? 'error' : 'closed');
+  setOverlay(entry, explainMissingCredentials(connection, info));
   if (
     info.reason === 'upstream' &&
     (identityKind(connection.protocol) === 'host-key' ||
       (identityKind(connection.protocol) === 'certificate' &&
         (connection.params['ignore-cert'] !== 'true' || connection.params['server-cert-sha256'])))
   ) {
-    const target = current;
-    inspectIdentity(target, () => current === target, showOverlay,
-      status => setStatus(status, 'error'));
+    inspectIdentity(entry, () => alive(entry), spec => setOverlay(entry, spec),
+      status => setStatus(entry, status, 'error'));
   }
 }
 
@@ -160,57 +185,205 @@ function explainMissingCredentials(connection, info) {
   };
 }
 
-export async function openSession(connection) {
-  if (current?.state === 'connected') {
-    if (current.connection.id === connection.id) {
-      setDrawerOpen(false);
-      current.session.focus();
-      return;
-    }
-    const target = current;
+const metaText = connection => protocolLabel(connection.protocol) + ' · ' + endpoint(connection);
+
+function paintTabs() {
+  $('session-tabs').hidden = sessions.size === 0;
+  for (const entry of sessions.values()) {
+    const selected = entry === current;
+    const [select, close] = entry.tab.children;
+    entry.tab.toggleAttribute('data-active', selected);
+    select.setAttribute('aria-selected', String(selected));
+    select.title = entry.connection.name + '（' + entry.status.text + '）';
+    select.querySelector('.dot').dataset.state = entry.status.dot;
+    select.querySelector('.visually-hidden').textContent = '（' + entry.status.text + '）';
+    select.tabIndex = close.tabIndex = selected ? 0 : -1;
+  }
+  $('session-tablist').setAttribute('aria-owns',
+    [...sessions.values()].map(entry => entry.tab.firstElementChild.id).join(' '));
+}
+
+// 讓共用的狀態列、覆蓋層、輔助鍵與剪貼簿反映 current（沒有工作階段時回到閒置樣貌）。
+function renderCurrent() {
+  const entry = current;
+  $('terminal-placeholder').hidden = sessions.size > 0;
+  $('terminal').tabIndex = sessions.size ? -1 : 0;
+  $('session-chip').hidden = !entry;
+  $('back-to-menu').hidden = !entry;
+  $('terminal-name').textContent = entry?.connection.name ?? '準備連線';
+  $('pill-name').textContent = entry?.connection.name ?? '';
+  const meta = entry ? metaText(entry.connection) : '';
+  $('status-meta').textContent = meta;
+  $('overlay-endpoint').textContent = meta;
+  $('send-cad').hidden = entry?.connection.protocol !== 'rdp';
+  $('clipboard-text').value = entry?.clipboard ?? '';
+  hideClipboard();
+  renderKeybar(entry?.modifiers);
+  setKeybarVisible(Boolean(entry?.keybar));
+  applyStatus(entry?.status ?? { text: '未連線', dot: 'idle' });
+  renderOverlay(entry?.overlay ?? null);
+  setControls();
+  paintTabs();
+}
+
+function switchTo(entry) {
+  if (current && current !== entry) {
+    current.clipboard = $('clipboard-text').value;
+    // 先移走焦點再隱藏，讓鍵盤狀態在 focusout 時重置，不會卡住按鍵。
+    if (current.pane.contains(document.activeElement)) document.activeElement.blur();
+    current.pane.hidden = true;
+  }
+  current = entry;
+  entry.pane.hidden = false; // ResizeObserver 會在重新顯示時送出正確尺寸
+  if (entry.state !== 'connected') setChromeCollapsed(false);
+  renderCurrent();
+  entry.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  hooks.onCurrent(entry.id);
+}
+
+function activate(entry) {
+  if (entry !== current) switchTo(entry);
+  // 失敗或已結束的分頁不把焦點移到覆蓋層後面的畫面。
+  if (entry.state !== 'closed') entry.session?.focus();
+}
+
+function createEntry(connection) {
+  const entry = {
+    id: connection.id, connection, session: null, identity: null, state: 'connecting',
+    status: { text: '正在連線…', dot: 'connecting' }, overlay: null,
+    keybar: false, modifiers: { ctrl: false, alt: false }, clipboard: '',
+  };
+  const tabId = 'session-tab-' + connection.id;
+  const paneId = 'session-pane-' + connection.id;
+  entry.pane = el('div', {
+    id: paneId, class: 'terminal-pane', tabindex: '0', role: 'tabpanel', 'aria-labelledby': tabId,
+    hidden: true,
+  });
+  entry.tab = el('div', { class: 'session-tab', role: 'presentation' },
+    el('button', {
+      id: tabId, class: 'btn btn--quiet btn--small session-tab__select', type: 'button', role: 'tab',
+      'aria-controls': paneId, onclick: () => activate(entry),
+    },
+    el('span', { class: 'dot', 'aria-hidden': 'true' }),
+    el('span', { class: 'session-tab__name' }, connection.name),
+    el('span', { class: 'visually-hidden' })),
+    el('button', {
+      class: 'btn btn--quiet btn--small session-tab__close', type: 'button',
+      'aria-label': '關閉 ' + connection.name, onclick: () => requestClose(entry),
+    }, '×'));
+  return entry;
+}
+
+function onTabKey(event) {
+  const tab = event.target.closest('[role="tab"]');
+  if (!tab) return;
+  const entries = [...sessions.values()];
+  const from = entries.find(entry => entry.tab.contains(tab));
+  const id = tabForKey([...sessions.keys()], from?.id, event.key);
+  if (id === null) return;
+  event.preventDefault();
+  for (const entry of entries) {
+    for (const button of entry.tab.children) button.tabIndex = entry.id === id ? 0 : -1;
+  }
+  sessions.get(id).tab.firstElementChild.focus();
+}
+
+function release(entry) {
+  entry.session?.dispose();
+  entry.pane.remove();
+}
+
+// 沒有任何工作階段：回到連線庫。
+function resetStage() {
+  current = null;
+  if (location.hash === '#session') {
+    history.replaceState({ cracamole: 'menu' }, '', location.pathname + location.search);
+  }
+  setChromeCollapsed(false);
+  setDrawerOverlay(false);
+  renderCurrent();
+  hooks.onCurrent(null);
+  setDrawerOpen(true);
+}
+
+function closeEntry(entry) {
+  if (!alive(entry)) return;
+  const nextId = currentAfterClose([...sessions.keys()], entry.id, current?.id ?? null);
+  const wasCurrent = entry === current;
+  const hadTabFocus = $('session-tabs').contains(document.activeElement);
+  release(entry);
+  entry.tab.remove();
+  sessions.delete(entry.id);
+  hooks.onStatus(entry.id, 'idle', '未連線');
+  if (!sessions.size) {
+    resetStage();
+    return;
+  }
+  if (wasCurrent) {
+    current = null;
+    setChromeCollapsed(false);
+    switchTo(sessions.get(nextId));
+  } else paintTabs();
+  if (hadTabFocus) current.tab.firstElementChild.focus();
+  else if (wasCurrent && current.state !== 'closed') current.session?.focus();
+}
+
+// 分頁上的 ×：已連線者先確認。
+async function requestClose(entry) {
+  if (entry.state === 'connected') {
     if (confirmationPending) return;
     confirmationPending = true;
     let confirmed;
     try {
       confirmed = await confirmAction({
-        title: '切換連線？',
-        message: '切換至「' + connection.name + '」會中斷「' + target.connection.name + '」。',
-        confirmLabel: '中斷並切換',
+        title: '中斷「' + entry.connection.name + '」？',
+        message: '這會結束這條工作階段，其他分頁不受影響。',
+        confirmLabel: '中斷連線',
       });
     } finally {
       confirmationPending = false;
     }
-    if (!confirmed || current !== target) return;
+    if (!confirmed) return;
   }
-  closeSession({ keepHistory: true });
-  current = { connection, session: null, attempt: ++attempts, identity: null, state: 'connecting' };
+  closeEntry(entry);
+}
+
+function showLibrary() {
+  setChromeCollapsed(false);
+  setDrawerOpen(true);
+}
+
+export async function openSession(connection) {
+  const existing = sessions.get(connection.id);
+  if (reopenAction(existing?.state) === 'switch') {
+    setDrawerOpen(false);
+    activate(existing);
+    return;
+  }
+  const entry = createEntry(connection);
+  if (existing) {
+    // Map 覆寫同一個鍵會保留順序，分頁停在原位。
+    release(existing);
+    existing.tab.replaceWith(entry.tab);
+    if (current === existing) current = null;
+  } else $('session-tabs').append(entry.tab);
+  sessions.set(entry.id, entry);
+  $('terminal').append(entry.pane);
   if (history.state?.cracamole !== 'session') {
     history.replaceState({ cracamole: 'menu' }, '');
     history.pushState({ cracamole: 'session', id: connection.id }, '', '#session');
   }
   setDrawerOverlay(true);
   setDrawerOpen(false);
-  $('terminal-placeholder').hidden = true;
-  $('session-chip').hidden = false;
-  $('back-to-menu').hidden = false;
-  $('disconnect').disabled = false;
-  const meta = protocolLabel(connection.protocol) + ' · ' + endpoint(connection);
-  $('terminal-name').textContent = connection.name;
-  $('pill-name').textContent = connection.name;
-  $('status-meta').textContent = meta;
-  $('overlay-endpoint').textContent = meta;
-  $('send-cad').hidden = connection.protocol !== 'rdp';
-  renderKeybar();
-  const target = current;
-  setControls(false);
-  onSessionState(connection, 'connecting');
+  switchTo(entry);
+  onSessionState(entry, 'connecting');
   try {
     await loadGuacamole();
   } catch {
-    if (current !== target) return;
-    current.state = 'closed';
-    setStatus('載入失敗', 'error');
-    showOverlay({
+    if (!alive(entry)) return;
+    entry.state = 'closed';
+    setStatus(entry, '載入失敗', 'error');
+    setOverlay(entry, {
       title: '無法載入連線元件',
       detail: '請檢查網路或重新整理頁面，然後再試一次。',
       tone: 'error',
@@ -218,47 +391,53 @@ export async function openSession(connection) {
     });
     return;
   }
-  if (current !== target) return;
-  current.session = createSession({
+  if (!alive(entry)) return;
+  entry.session = createSession({
     connection,
-    mount: $('terminal'),
-    onState: (state, info) => onSessionState(connection, state, info),
-    onClipboard: text => { $('clipboard-text').value = text; },
-    onClipboardError: message => toast(message),
-    onModifiers: modifiers => renderKeybar(modifiers),
+    mount: entry.pane,
+    onState: (state, info) => onSessionState(entry, state, info),
+    onClipboard: text => {
+      entry.clipboard = text;
+      if (entry === current) $('clipboard-text').value = text;
+    },
+    onClipboardError: message => toast(entry === current ? message : connection.name + '：' + message),
+    onModifiers: modifiers => {
+      entry.modifiers = modifiers;
+      if (entry === current) renderKeybar(modifiers);
+    },
     onEscape: () => {
       setChromeCollapsed(false);
       $('toggle-library').focus();
     },
   });
-  if (window.matchMedia('(pointer: coarse)').matches) setKeybarVisible(true);
+  if (window.matchMedia('(pointer: coarse)').matches) {
+    entry.keybar = true;
+    if (entry === current) setKeybarVisible(true);
+  }
 }
 
-export function closeSession({ fromHistory = false, keepHistory = false } = {}) {
-  if (!current) return;
-  current.session?.dispose();
-  current = null;
-  if (!fromHistory && !keepHistory && location.hash === '#session') {
-    history.replaceState({ cracamole: 'menu' }, '', location.pathname + location.search);
+export function hasSession(id) {
+  return sessions.has(id);
+}
+
+export function closeSessionFor(id) {
+  const entry = sessions.get(id);
+  if (entry) closeEntry(entry);
+}
+
+export function closeAllSessions() {
+  if (!sessions.size) return;
+  for (const entry of sessions.values()) {
+    release(entry);
+    entry.tab.remove();
+    hooks.onStatus(entry.id, 'idle', '未連線');
   }
-  hideOverlay();
-  setControls(false);
-  setKeybarVisible(false);
-  setChromeCollapsed(false);
-  setDrawerOverlay(false);
-  $('terminal-placeholder').hidden = false;
-  $('session-chip').hidden = true;
-  $('back-to-menu').hidden = true;
-  $('send-cad').hidden = true;
-  $('status-meta').textContent = '';
-  $('overlay-endpoint').textContent = '';
-  $('clipboard-text').value = '';
-  setStatus('未連線', 'idle');
-  setDrawerOpen(true);
+  sessions.clear();
+  resetStage();
 }
 
 export function activeConnectionId() {
-  return current?.connection.id ?? null;
+  return current?.id ?? null;
 }
 
 export function showEmptyGuidance(hasConnections) {
@@ -271,44 +450,38 @@ export function showEmptyGuidance(hasConnections) {
 
 export function initStage(callbacks) {
   hooks = callbacks;
-  setStatus('未連線', 'idle');
+  applyStatus({ text: '未連線', dot: 'idle' });
   if (!history.state?.cracamole) history.replaceState({ cracamole: 'menu' }, '');
-  window.addEventListener('popstate', async () => {
-    if (!current) {
-      setDrawerOpen(true);
-      return;
-    }
-    if (current.state !== 'connected') {
-      closeSession({ fromHistory: true });
-      return;
-    }
-    const target = current;
-    history.pushState({ cracamole: 'session', id: target.connection.id }, '', '#session');
-    if (confirmationPending) return;
-    confirmationPending = true;
-    let confirmed;
-    try {
-      confirmed = await confirmAction({
-        title: '返回連線庫？',
-        message: '返回連線庫會中斷「' + target.connection.name + '」。',
-        confirmLabel: '中斷並返回',
-      });
-    } finally {
-      confirmationPending = false;
-    }
-    if (confirmed && current === target) closeSession();
+  window.addEventListener('popstate', () => {
+    if (current) {
+      history.pushState({ cracamole: 'session', id: current.id }, '', '#session');
+      showLibrary();
+    } else setDrawerOpen(true);
   });
+  $('session-tabs').addEventListener('keydown', onTabKey);
   $('overlay-trust').addEventListener('click', () => {
     const target = current;
-    saveIdentity(target, () => current === target, hooks.onTrusted);
+    if (target) saveIdentity(target, () => alive(target), hooks.onTrusted);
   });
   $('overlay-retry').addEventListener('click', () => current && openSession(current.connection));
   $('overlay-edit').addEventListener('click', () => current && hooks.onEdit(current.connection));
-  $('overlay-close').addEventListener('click', () => closeSession());
-  $('disconnect').addEventListener('click', () => closeSession());
-  $('back-to-menu').addEventListener('click', () => closeSession());
-  $('pill-back').addEventListener('click', () => closeSession());
-  $('toggle-keybar').addEventListener('click', () => setKeybarVisible($('keybar').hidden));
+  $('overlay-close').addEventListener('click', () => {
+    if (!current) return;
+    // 連線中只是回到連線庫；失敗或已結束的分頁一併關閉。
+    if (current.state === 'closed') closeEntry(current);
+    showLibrary();
+  });
+  $('disconnect').addEventListener('click', () => current && closeEntry(current));
+  $('back-to-menu').addEventListener('click', showLibrary);
+  $('pill-back').addEventListener('click', () => {
+    showLibrary();
+    $('toggle-library').focus();
+  });
+  $('toggle-keybar').addEventListener('click', () => {
+    if (!current) return;
+    current.keybar = $('keybar').hidden;
+    setKeybarVisible(current.keybar);
+  });
   $('send-cad').addEventListener('click', () => current?.session?.sendCombo(CTRL_ALT_DEL));
   $('toggle-clipboard').addEventListener('click', () => {
     const panel = $('clipboard-panel');
@@ -350,9 +523,11 @@ export function initStage(callbacks) {
     }
   });
   window.addEventListener('beforeunload', event => {
-    if (current?.state !== 'connected') return;
+    if (![...sessions.values()].some(entry => entry.state === 'connected')) return;
     event.preventDefault();
     event.returnValue = '';
   });
-  window.addEventListener('pagehide', () => current?.session?.dispose());
+  window.addEventListener('pagehide', () => {
+    for (const entry of sessions.values()) entry.session?.dispose();
+  });
 }

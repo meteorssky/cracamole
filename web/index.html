@@ -94,48 +94,54 @@
           <button id="expand-chrome" class="btn btn--small" type="button">展開選單</button>
           <button id="pill-back" class="btn btn--small" type="button">← 返回選單</button>
         </div>
-        <div id="terminal" class="terminal" tabindex="0" role="group" aria-label="遠端終端機">
-          <div id="terminal-placeholder" class="empty">
-            <img class="brand__hero" src="/assets/logo-emblem.png" alt="" width="64" height="64">
-            <div class="status-banner">
-              <span class="dot" data-state="idle" aria-hidden="true"></span>
-              <span>目前狀態：未連線</span>
-            </div>
-            <h2 id="empty-title">選擇一台主機</h2>
-            <p id="empty-text" class="muted">從左側連線庫選擇主機，終端機會在這裡以全視窗開啟。</p>
-            <div id="empty-actions" class="empty__actions" hidden></div>
-          </div>
+        <!-- 分頁列同時放有關閉鈕，tablist 以 aria-owns 只認分頁本身（tablist 的子項只能是 tab）。 -->
+        <div id="session-tabs" class="session-tabs" hidden>
+          <span id="session-tablist" role="tablist" aria-label="工作階段"></span>
         </div>
-        <div id="overlay" class="overlay" hidden>
-          <div class="overlay__panel">
-            <div class="status-banner">
-              <span id="overlay-dot" class="dot" data-state="connecting" aria-hidden="true"></span>
-              <span id="overlay-state">正在連線…</span>
-              <span id="overlay-endpoint" class="status-banner__meta"></span>
-            </div>
-            <div id="overlay-spinner" class="spinner" aria-hidden="true" hidden></div>
-            <h2 id="overlay-title" class="overlay__title"></h2>
-            <p id="overlay-detail" class="muted"></p>
-            <p id="overlay-cert" class="overlay__cert" hidden></p>
-            <div class="overlay__actions">
-              <button id="overlay-trust" class="btn btn--primary" type="button" hidden>信任這張憑證並重新連線</button>
-              <button id="overlay-retry" class="btn btn--primary" type="button">重新連線</button>
-              <button id="overlay-edit" class="btn" type="button">編輯連線</button>
-              <button id="overlay-close" class="btn" type="button">回到連線庫</button>
+        <div class="stage__body">
+          <div id="terminal" class="terminal" tabindex="0" role="group" aria-label="遠端終端機">
+            <div id="terminal-placeholder" class="empty">
+              <img class="brand__hero" src="/assets/logo-emblem.png" alt="" width="64" height="64">
+              <div class="status-banner">
+                <span class="dot" data-state="idle" aria-hidden="true"></span>
+                <span>目前狀態：未連線</span>
+              </div>
+              <h2 id="empty-title">選擇一台主機</h2>
+              <p id="empty-text" class="muted">從左側連線庫選擇主機，終端機會在這裡以全視窗開啟。</p>
+              <div id="empty-actions" class="empty__actions" hidden></div>
             </div>
           </div>
+          <div id="overlay" class="overlay" hidden>
+            <div class="overlay__panel">
+              <div class="status-banner">
+                <span id="overlay-dot" class="dot" data-state="connecting" aria-hidden="true"></span>
+                <span id="overlay-state">正在連線…</span>
+                <span id="overlay-endpoint" class="status-banner__meta"></span>
+              </div>
+              <div id="overlay-spinner" class="spinner" aria-hidden="true" hidden></div>
+              <h2 id="overlay-title" class="overlay__title"></h2>
+              <p id="overlay-detail" class="muted"></p>
+              <p id="overlay-cert" class="overlay__cert" hidden></p>
+              <div class="overlay__actions">
+                <button id="overlay-trust" class="btn btn--primary" type="button" hidden>信任這張憑證並重新連線</button>
+                <button id="overlay-retry" class="btn btn--primary" type="button">重新連線</button>
+                <button id="overlay-edit" class="btn" type="button">編輯連線</button>
+                <button id="overlay-close" class="btn" type="button">回到連線庫</button>
+              </div>
+            </div>
+          </div>
+          <section id="clipboard-panel" class="clipboard" hidden>
+            <div class="field">
+              <label class="field__label" for="clipboard-text">剪貼簿內容</label>
+              <textarea class="input" id="clipboard-text" rows="3" spellcheck="false"></textarea>
+            </div>
+            <div class="clipboard__actions">
+              <button id="paste-clipboard" class="btn btn--primary btn--small" type="button">貼上到終端機</button>
+              <button id="copy-clipboard" class="btn btn--small" type="button">複製內容</button>
+            </div>
+          </section>
+          <div id="keybar" class="keybar" role="toolbar" aria-label="輔助按鍵" hidden></div>
         </div>
-        <section id="clipboard-panel" class="clipboard" hidden>
-          <div class="field">
-            <label class="field__label" for="clipboard-text">剪貼簿內容</label>
-            <textarea class="input" id="clipboard-text" rows="3" spellcheck="false"></textarea>
-          </div>
-          <div class="clipboard__actions">
-            <button id="paste-clipboard" class="btn btn--primary btn--small" type="button">貼上到終端機</button>
-            <button id="copy-clipboard" class="btn btn--small" type="button">複製內容</button>
-          </div>
-        </section>
-        <div id="keybar" class="keybar" role="toolbar" aria-label="輔助按鍵" hidden></div>
       </main>
     </div>
 

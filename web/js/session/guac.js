@@ -226,6 +226,8 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   mouse.onmousedown = mouse.onmouseup = mouse.onmousemove = forwardMouse;
 
   const resizeObserver = new ResizeObserver(() => {
+    // 背景分頁的 mount 是隱藏的（尺寸 0），不能把 1x1 送到遠端。
+    if (mount.clientWidth === 0 || mount.clientHeight === 0) return;
     if (state === 'connected') client.sendSize(Math.max(1, mount.clientWidth), Math.max(1, mount.clientHeight));
   });
   resizeObserver.observe(mount);
@@ -318,8 +320,10 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     },
   };
 
+  // 建立時可能已被切到背景；隱藏的 mount 沒有尺寸，改用同樣大小的容器。
+  const area = mount.clientWidth && mount.clientHeight ? mount : mount.parentElement;
   client.connect(
-    new URLSearchParams({ width: mount.clientWidth, height: mount.clientHeight, dpi: 96 }).toString(),
+    new URLSearchParams({ width: area.clientWidth, height: area.clientHeight, dpi: 96 }).toString(),
   );
   onState('connecting');
   return session;
