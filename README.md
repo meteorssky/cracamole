@@ -226,6 +226,7 @@ WebRTC 媒體路徑（RDP／VNC 的 H.264）預設停用，設 `CRACAMOLE_WEBRTC
 3. **資源預算**：RDP 與 VNC 桌面單邊上限 4096px，全程序圖形記憶體分別為 512 MiB／256 MiB；VNC 有解壓縮上限，且設了帳密卻只提供「無驗證」時拒絕連線。剪貼簿每連線最多 4 條串流、256 KiB；SSH／Telnet 貼上會過濾 `ESC` 與危險控制字元。
 4. **機密保存（重要）**：連線設定以原子替換寫入 `/data/connections.json`（目錄 `0700`、檔案 `0600`）。**密碼、私鑰、密語目前以明文保存，尚未實作靜態加密**，請保護 Docker volume、備份與 `.env`。HTTP API 只回傳 `configured_secrets` 清單，不回傳機密原文。
 5. **VNC／ARD 只加密登入憑證，畫面與輸入不加密**，請在受信任網路、VPN 或 SSH 通道內使用。
+6. **已知依賴公告**：`rsa` 的 RUSTSEC-2023-0071（RSA 私鑰運算時序側通道）暫時在 [`.cargo/audit.toml`](.cargo/audit.toml) 忽略：修正版需升級 IronRDP，而新版 IronRDP 會使對 xrdp 的 RDP 連線失敗。受影響的只有 SSH 以 RSA 私鑰登入；高敏感環境請改用 Ed25519／ECDSA 私鑰。理由與解除條件記於該檔。
 
 ## 測試與驗證
 

@@ -120,13 +120,22 @@ for (const protocol of ['ssh', 'telnet']) {
         await page.locator('#terminal').click({ position: { x: 20, y: 20 } });
       };
       const show = async wire => {
-        await page.keyboard.type(`printf '\\033[2J\\033[H\\033[?25l${octal(wire)}\\r\\n'`);
-        await page.keyboard.press('Enter');
         const box = await page.locator('#terminal').boundingBox();
         const clip = { x: box.x, y: box.y, width: 40, height: 18 };
+        // The corner already holds login output (the motd); wait until it changes and then settles,
+        // so the capture is the printed text rather than what the clear has not yet replaced.
+        const before = await page.screenshot({ clip });
+        await page.keyboard.type(`printf '\\033[2J\\033[H\\033[?25l${octal(wire)}\\r\\n'`);
+        await page.keyboard.press('Enter');
         await expect.poll(() => visibleInk(page, clip)).toBeGreaterThan(30);
-        await page.waitForTimeout(250);
-        return page.screenshot({ clip });
+        let last = before;
+        await expect.poll(async () => {
+          const shot = await page.screenshot({ clip });
+          const settled = !shot.equals(before) && shot.equals(last);
+          last = shot;
+          return settled;
+        }, { intervals: [250] }).toBe(true);
+        return last;
       };
       await connect();
       const actual = await show(bytes);
@@ -147,7 +156,9 @@ for (const protocol of ['ssh', 'telnet']) {
       });
       expect(update.ok()).toBe(true);
       await connect();
-      expect(await show([...Buffer.from(text, 'utf8')])).toEqual(actual);
+      const utf8 = await show([...Buffer.from(text, 'utf8')]);
+      await info.attach('utf8-composited-screen', { body: utf8, contentType: 'image/png' });
+      expect(utf8).toEqual(actual);
       await page.request.delete(`api/connections/${saved.id}`, { headers });
     });
   }

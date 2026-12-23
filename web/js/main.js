@@ -46,6 +46,17 @@ function renderProtocolChoices() {
 
 async function enterWorkspace() {
   state.set('loggedIn', true);
+  // The editor's protocol choices come from this list; load it before the workspace (and its
+  // 新增連線 button) appears, so a quick click never opens an editor without protocols.
+  let protocolsError = null;
+  try {
+    await loadProtocols();
+    renderProtocolChoices();
+  } catch (error) {
+    protocolsError = error;
+  }
+  // A 401 here already went back to the login screen (the unauthorized handler).
+  if (!state.get('loggedIn')) return;
   hideLogin();
   $('workspace').hidden = false;
   setDrawerOpen(true);
@@ -61,11 +72,8 @@ async function enterWorkspace() {
   } catch {
     state.set('webrtcEnabled', false);
   }
-  try {
-    await loadProtocols();
-    renderProtocolChoices();
-  } catch (error) {
-    toast(error instanceof ApiError ? error.message : '無法載入協定清單，請重新整理頁面。');
+  if (protocolsError) {
+    toast(protocolsError instanceof ApiError ? protocolsError.message : '無法載入協定清單，請重新整理頁面。');
   }
   await refreshConnections();
 }
