@@ -794,8 +794,11 @@ test('ui: collapsible menus, maximized stage, dense option summaries and live st
   const terminalBox = await page.locator('#terminal').boundingBox();
   expect(terminalBox.width).toBe(1280);
 
-  // 3. No top title bar: terminal starts at y=0, and collapsing chrome gives the full 1280x900 viewport
-  expect(terminalBox.y).toBe(0);
+  // 3. No top title bar: only the session tabs sit above the terminal,
+  // and collapsing chrome gives the full 1280x900 viewport
+  const tabsBox = await page.locator('#session-tabs').boundingBox();
+  expect(tabsBox.y).toBe(0);
+  expect(terminalBox.y).toBeCloseTo(tabsBox.height, 0);
   await page.getByRole('button', { name: '最大畫面' }).click();
   await expect(page.locator('#statusbar')).toBeHidden();
   await expect(page.locator('#chrome-pill')).toBeVisible();

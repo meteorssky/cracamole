@@ -38,7 +38,7 @@ test('closing while the client loads does not start a tunnel', async ({ page }, 
   await addConnection(page, name, 'telnet', '127.0.0.1', '1');
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).click();
   await expect.poll(() => requested).toBe(true);
-  await page.getByRole('button', { name: '回到連線庫', exact: true }).click();
+  await page.getByRole('button', { name: '中斷連線', exact: true }).click();
   release();
   await expect.poll(() => page.evaluate(() => Boolean(window.Guacamole?.Client))).toBe(true);
   await expect(page.getByText('選擇一台主機')).toBeVisible();

@@ -60,7 +60,7 @@ test('RDP certificate problems remain visible on the connection card', async ({ 
     await page.getByRole('button', { name: `連線 ${item.name}`, exact: true }).click();
     await expect(page.locator('#overlay-title')).toHaveText(item.heading);
     await expect(page.locator('#terminal-status')).toHaveText(item.status);
-    await page.getByRole('button', { name: '回到連線庫' }).click();
+    await page.getByRole('button', { name: '← 返回選單' }).click();
     const card = page.getByRole('article').filter({
       has: page.getByRole('button', { name: `連線 ${item.name}`, exact: true }),
     });

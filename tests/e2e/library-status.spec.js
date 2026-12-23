@@ -44,7 +44,8 @@ test('connection cards show policy and retain failure until logout', async ({ pa
   await expect(page.getByRole('alert')).toBeVisible();
   const failure = await page.locator('#terminal-status').textContent();
   expect(failure).not.toBe('未連線');
-  await page.getByRole('button', { name: '回到連線庫' }).click();
+  // 返回選單保留分頁與狀態（覆蓋層的「回到連線庫」會關閉失敗分頁）。
+  await page.getByRole('button', { name: '← 返回選單' }).click();
   await expect(card).toContainText(failure);
   await page.getByRole('button', { name: '登出', exact: true }).click();
   await expect(page.getByRole('heading', { name: '登入' })).toBeVisible();
@@ -75,7 +76,7 @@ test('updating connection status preserves keyboard focus on the same card', asy
   await open.focus();
   await page.evaluate(async id => {
     const library = await import(new URL('./views/library.js', document.querySelector('script[type="module"]').src));
-    library.setActive(id, 'connecting', '正在連線…');
+    library.setSessionStatus(id, 'connecting', '正在連線…');
   }, ids[0]);
   await expect(open).toBeFocused();
   await card.getByRole('button', { name: `釘選 ${name}` }).click();
@@ -97,14 +98,14 @@ test('updating connection status preserves group control focus', async ({ page, 
   await summary.focus();
   await page.evaluate(async connectionId => {
     const library = await import(new URL('./views/library.js', document.querySelector('script[type="module"]').src));
-    library.setActive(connectionId, 'connecting', '正在連線…');
+    library.setSessionStatus(connectionId, 'connecting', '正在連線…');
   }, id);
   await expect(summary).toBeFocused();
   const add = page.getByRole('button', { name: `新增至群組 ${group}` });
   await add.focus();
   await page.evaluate(async connectionId => {
     const library = await import(new URL('./views/library.js', document.querySelector('script[type="module"]').src));
-    library.setActive(connectionId, 'connected', '已連線');
+    library.setSessionStatus(connectionId, 'connected', '已連線');
   }, id);
   await expect(add).toBeFocused();
 });
@@ -126,8 +127,8 @@ test('recent and connected filters follow session state and search', async ({ pa
   await page.getByLabel('搜尋連線').fill(prefix);
   await page.evaluate(async id => {
     const library = await import(new URL('./views/library.js', document.querySelector('script[type="module"]').src));
-    library.setActive(id, 'connecting', '正在連線…');
-    library.setActive(id, 'connected', '已連線');
+    library.setSessionStatus(id, 'connecting', '正在連線…');
+    library.setSessionStatus(id, 'connected', '已連線');
   }, ids[0]);
   const filters = page.getByRole('group', { name: '篩選連線' });
   const recent = filters.getByRole('button', { name: '最近', exact: true });
@@ -138,7 +139,7 @@ test('recent and connected filters follow session state and search', async ({ pa
   await expect(page.getByRole('button', { name: `連線 ${prefix} 未使用` })).toHaveCount(0);
   await page.evaluate(async id => {
     const library = await import(new URL('./views/library.js', document.querySelector('script[type="module"]').src));
-    library.setActive(id, 'closed', '連線已結束');
+    library.setSessionStatus(id, 'closed', '連線已結束');
   }, ids[0]);
   await expect(page.getByRole('button', { name: `連線 ${prefix} 最近`, exact: true })).toHaveCount(0);
   await recent.click();
