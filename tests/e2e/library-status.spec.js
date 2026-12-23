@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { ready, login, cardAction } = require('./helpers');
+const { ready, login, cardAction, menuClick } = require('./helpers');
 
 test('connection cards show policy and retain failure until logout', async ({ page, request }, info) => {
   await ready(request);
@@ -52,7 +52,7 @@ test('connection cards show policy and retain failure until logout', async ({ pa
   expect(failure).not.toBe('未連線');
   await page.getByRole('button', { name: '回到連線庫' }).click();
   await expect(card).toContainText(failure);
-  await page.getByRole('button', { name: '登出', exact: true }).click();
+  await menuClick(page, '#logout');
   await expect(page.getByRole('heading', { name: '登入' })).toBeVisible();
   const loginForm = page.locator('#login-form');
   await loginForm.getByLabel('管理員帳號').fill('admin');

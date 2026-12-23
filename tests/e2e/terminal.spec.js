@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
-const { compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection: addSavedConnection, cardAction } = require('./helpers');
+const { compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection: addSavedConnection, cardAction, menuClick } = require('./helpers');
 
 async function addConnection(page, name, protocol, host = 'backend', port = '', password = 'tester-pw', options = {}) {
   if (protocol === 'ssh' && host === 'backend' && !options.untrusted) {
@@ -31,9 +31,9 @@ test('ssh: unknown host requires approval, then a changed or revoked key is bloc
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     for (const scheme of ['dark', 'light']) {
-      const toggle = page.getByRole('button', { name: /^(淺色主題|深色主題)$/ });
-      if ((await toggle.innerText()) !== (scheme === 'dark' ? '淺色主題' : '深色主題')) {
-        await toggle.click();
+      const label = await page.locator('#theme-toggle').textContent();
+      if (label !== (scheme === 'dark' ? '淺色主題' : '深色主題')) {
+        await menuClick(page, '#theme-toggle');
       }
       const scan = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
@@ -91,7 +91,7 @@ test('rdp: connect to xrdp, paint the desktop, keyboard reaches the remote sessi
   await page.keyboard.type(`printf '${marker}' > ${file}`);
   await page.keyboard.press('Enter');
   await expect.poll(() => remoteFile(file, 'rdp'), { timeout: 20000 }).toBe(marker);
-  await page.getByRole('button', { name: '登出', exact: true }).click();
+  await menuClick(page, '#logout');
   await expect(page.locator('#login-view')).toBeVisible();
 });
 
@@ -275,7 +275,7 @@ for (const protocol of ['ssh', 'telnet']) {
     await expect.poll(() => visibleInk(page)).toBeGreaterThan(100);
     await page.waitForTimeout(300);
     await page.screenshot({ path: info.outputPath(`${protocol}-cjk.png`) });
-    await page.getByRole('button', { name: '登出', exact: true }).click();
+    await menuClick(page, '#logout');
     await expect(page.locator('#login-view')).toBeVisible();
     expect((await page.request.get('api/connections')).status()).toBe(401);
   });

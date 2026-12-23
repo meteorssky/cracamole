@@ -159,4 +159,10 @@ async function cardAction(page, name, label, { card = page } = {}) {
   await page.getByRole('menuitem', { name: label, exact: true }).click();
 }
 
-module.exports = { cardAction, PASSWORD, compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection, shellQuote, selectProtocol, protocolLabel };
+// Toolbar actions that live in the "more" menu.
+async function menuClick(page, selector) {
+  await page.locator('#toolbar-more').click();
+  await page.locator(selector).click();
+}
+
+module.exports = { menuClick, cardAction, PASSWORD, compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection, shellQuote, selectProtocol, protocolLabel };

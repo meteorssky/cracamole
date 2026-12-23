@@ -1,7 +1,7 @@
 // Windows 本機跨介面回歸：Rust SSH fixture 與 Rust Web 服務由外層測試啟動。
 const { test, expect } = require('@playwright/test');
 const { generateKeyPairSync } = require('node:crypto');
-const { login, ready, visibleInk, cardAction } = require('./helpers');
+const { login, ready, visibleInk, cardAction, menuClick } = require('./helpers');
 
 test.skip(!process.env.CRACAMOLE_LOCAL_SSH_PORT, '需由 Rust 本機 SSH 測試啟動 fixture');
 
@@ -25,8 +25,8 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
     };
   });
   await login(page);
-  const logsButton = page.getByRole('button', { name: '系統日誌' });
-  await logsButton.click();
+  const logsButton = page.locator('#toolbar-more'); // focus returns here
+  await menuClick(page, '#open-logs');
   const logsDialog = page.getByRole('dialog', { name: '系統日誌' });
   await expect(logsDialog.getByRole('button', { name: '關閉', exact: true }).first()).toBeFocused();
   await page.keyboard.press('Escape');
@@ -124,7 +124,9 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
   await expect(page.getByRole('textbox', { name: '遠端文字輸入' })).toBeFocused();
   await page.evaluate(() => { window.__testClipboardDenied = true; });
   await page.getByRole('button', { name: '貼上本機剪貼簿' }).click();
-  await expect(page.getByText('無法讀取本機剪貼簿，請開啟剪貼簿面板後手動貼入。')).toBeVisible();
+  // 讀取被拒絕（或非 secure context）時直接展開面板供手動貼上。
+  await expect(page.getByLabel('剪貼簿內容')).toBeFocused();
+  await page.getByLabel('剪貼簿內容').press('Escape');
   await page.locator('#terminal').click({ position: { x: 30, y: 30 } });
   // 桌面焦點須停在可編輯元素，Windows 才能切換輸入法；組字完成的文字要送到遠端。
   const desktopInput = page.getByRole('textbox', { name: '遠端文字輸入' });
@@ -175,7 +177,8 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
   await expect(page.getByRole('button', { name: '貼上到終端機' })).toBeDisabled();
   await page.getByLabel('剪貼簿內容').press('Escape');
   await expect(page.getByLabel('剪貼簿內容')).toBeHidden();
-  await page.getByRole('button', { name: '最近連線 Local SSH regression' }).click();
+  await page.locator('#toolbar-more').click();
+  await page.getByRole('menuitem', { name: '最近連線 Local SSH regression' }).click();
   await page.getByRole('dialog', { name: '切換連線？' })
     .getByRole('button', { name: '取消' }).click();
   await expect(page.locator('#terminal-name')).toHaveText('另一台測試主機');
@@ -188,7 +191,9 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cracamole-recent'))))
     .toEqual([firstId, secondId]);
   await page.reload();
-  await expect(page.getByRole('button', { name: '最近連線 另一台測試主機' })).toBeVisible();
+  await page.locator('#toolbar-more').click();
+  await expect(page.getByRole('menuitem', { name: '最近連線 另一台測試主機' })).toBeVisible();
+  await page.keyboard.press('Escape');
   const names = await page.getByRole('button', { name: /^連線 (Local SSH regression|另一台測試主機)$/ }).allTextContents();
   expect(names).toEqual(['另一台測試主機', 'Local SSH regression']);
 
@@ -247,7 +252,8 @@ test('retained sessions stay connected while switching hosts', async ({ page, re
     await expect(page.locator('#terminal-status')).toHaveText('已連線');
   };
   await login(page);
-  await page.getByLabel('切換主機時保持連線').selectOption('3');
+  await page.locator('#toolbar-more').click();
+  await page.locator('#keep-3').click();
   await page.getByRole('button', { name: '連線 Local SSH regression', exact: true }).click();
   await expect(page.locator('#terminal-status')).toHaveText('已連線');
   await openHost('另一台測試主機');
@@ -261,14 +267,14 @@ test('retained sessions stay connected while switching hosts', async ({ page, re
   // 工具列浮在畫面上：收合／展開都不改變遠端畫面尺寸（不觸發 ResizeObserver）。
   const paneBox = () => page.locator('.terminal-pane:not([data-hidden])').boundingBox();
   const before = await paneBox();
-  await page.locator('#collapse-chrome').click();
+  await menuClick(page, '#collapse-chrome');
   await expect(page.locator('#statusbar')).toBeHidden();
   expect(await paneBox()).toEqual(before);
   await page.locator('#expand-chrome').click();
   await expect(page.locator('#statusbar')).toBeVisible();
   expect(await paneBox()).toEqual(before);
   // 連線資訊面板：浮在畫面上，不改變遠端畫面尺寸，並有即時數字。
-  await page.locator('#toggle-stats').click();
+  await menuClick(page, '#toggle-stats');
   const stats = page.getByRole('region', { name: '連線資訊' });
   await expect(stats).toBeVisible();
   expect(await paneBox()).toEqual(before);
@@ -279,7 +285,7 @@ test('retained sessions stay connected while switching hosts', async ({ page, re
   await page.getByRole('button', { name: '關閉連線資訊' }).click();
   await expect(stats).toBeHidden();
   // 返回選單也保留；「中斷連線」只關閉目前這一條。
-  await page.getByRole('button', { name: '← 返回選單' }).filter({ visible: true }).first().click();
+  await menuClick(page, '#back-to-menu');
   await expect(page.locator('#terminal-status')).toHaveText('未連線');
   expect(await openSockets()).toBe(2);
   await page.getByRole('button', { name: '連線 另一台測試主機', exact: true }).click();
@@ -288,6 +294,7 @@ test('retained sessions stay connected while switching hosts', async ({ page, re
   await expect.poll(openSockets).toBe(1);
   await expect(page.locator('.terminal-pane')).toHaveCount(1);
   // 調回「切換即中斷」會關閉背景連線。
-  await page.getByLabel('切換主機時保持連線').selectOption('1');
+  await page.locator('#toolbar-more').click();
+  await page.locator('#keep-1').click();
   await expect.poll(openSockets).toBe(0);
 });
