@@ -220,7 +220,7 @@ docker compose -p cracamole-e2e -f docker/compose.e2e.yml down -v
 |---|---|---|
 | 協定 | SSH、Telnet、RDP（NLA/TLS、動態縮放）、VNC（ARD、ZRLE/Hextile/CopyRect/Raw） | VNC Tight／遠端游標、Kubernetes、Serial、SFTP、RDP 音訊／磁碟機／RemoteApp |
 | 管理 | 單一管理員、限流、同源檢查、受信任代理 | 多使用者、RBAC、OIDC／LDAP、靜態加密 |
-| 介面 | 亮暗主題、最大化畫面、覆蓋式連線庫、群組與常駐狀態、行動端輔助鍵 | 多分頁工作階段、錄影回放、共享連線 |
+| 介面 | 亮暗主題、最大化畫面、覆蓋式連線庫、群組與常駐狀態、行動端輔助鍵、Web 多分頁工作階段（同一主機一條；最大畫面時分頁列隱藏；重新整理或登出即全部結束） | 錄影回放、共享連線 |
 
 ## 致敬與授權
 
