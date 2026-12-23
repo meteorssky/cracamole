@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
-const { ready, login } = require('./helpers');
+const { ready, login, cardAction } = require('./helpers');
 
 test('portable settings can be reviewed and saved without clipboard access', async ({ page, request }) => {
   await ready(request);
@@ -23,7 +23,7 @@ test('portable settings can be reviewed and saved without clipboard access', asy
   }
   await page.reload();
   await page.getByRole('button', { name: '連線 ' + names[0], exact: true }).focus();
-  await page.getByRole('button', { name: '匯出 ' + names[0] + ' 的設定', exact: true }).click();
+  await cardAction(page, names[0], '匯出 ' + names[0] + ' 的設定');
   const single = page.locator('#portable-dialog');
   await expect(single.locator('#portable-results input:checked')).toHaveCount(1);
   await expect(single.locator('#portable-results input:checked').locator('..')).toContainText(names[0]);

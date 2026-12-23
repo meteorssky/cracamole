@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
-const { compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection: addSavedConnection } = require('./helpers');
+const { compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection: addSavedConnection, cardAction } = require('./helpers');
 
 async function addConnection(page, name, protocol, host = 'backend', port = '', password = 'tester-pw', options = {}) {
   if (protocol === 'ssh' && host === 'backend' && !options.untrusted) {
@@ -52,7 +52,7 @@ test('ssh: unknown host requires approval, then a changed or revoked key is bloc
   expect(saved.params['host-key']).toContain(remoteFile('/etc/ssh/ssh_host_ed25519_key.pub').trim().split(' ')[1]);
   await page.getByRole('button', { name: '中斷連線', exact: true }).click();
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-  await page.getByRole('button', { name: `編輯 ${name}`, exact: true }).click();
+  await cardAction(page, name, `編輯 ${name}`);
   const key = saved.params['host-key'];
   await page.getByLabel('主機金鑰（known_hosts）').fill(key + '\n@revoked * ' + key);
   await page.getByRole('button', { name: '儲存連線' }).click();
@@ -286,7 +286,7 @@ test('Java-free connection editing, credential redaction, restart persistence an
   await login(page);
   await addConnection(page, name, 'ssh', 'example.invalid');
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-  await page.getByRole('button', { name: `編輯 ${name}`, exact: true }).click();
+  await cardAction(page, name, `編輯 ${name}`);
   const form = page.locator('#connection-form');
   await expect(form.getByLabel('密碼', { exact: true })).toHaveValue('');
   await expect(form.getByText('已設定密碼。留空會保留目前的密碼。')).toBeVisible();
@@ -298,7 +298,7 @@ test('Java-free connection editing, credential redaction, restart persistence an
   await login(page);
   await expect(page.getByRole('button', { name: `連線 ${name} edited`, exact: true })).toBeVisible();
   await page.getByRole('button', { name: `連線 ${name} edited`, exact: true }).focus();
-  await page.getByRole('button', { name: `刪除 ${name} edited`, exact: true }).click();
+  await cardAction(page, `${name} edited`, `刪除 ${name} edited`);
   await page.getByRole('button', { name: '刪除這台主機', exact: true }).click();
   await expect(page.getByRole('button', { name: `連線 ${name} edited`, exact: true })).toHaveCount(0);
 });

@@ -2,7 +2,7 @@
 // tests prefixed "mobile:" that connect need the sshd fixture (scripts/e2e_remote.sh).
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
-const { remoteFile, ready, login, addConnection, selectProtocol, protocolLabel } = require('./helpers');
+const { remoteFile, ready, login, addConnection, selectProtocol, protocolLabel, cardAction } = require('./helpers');
 
 const origin = page => new URL(page.url()).origin;
 
@@ -105,7 +105,7 @@ test('ui: 1080p library shows at least 15 hosts across four groups', async ({ pa
     }
   }
   await page.reload();
-  const drawer = page.locator('.drawer');
+  const drawer = page.locator('#library-scroll');
   await expect(drawer.locator('.card')).toHaveCount(20);
   await drawer.evaluate(element => { element.scrollTop = 0; });
   const visible = await drawer.evaluate(element => {
@@ -140,15 +140,13 @@ test('ui: pinned hosts and collapsed groups persist, while search expands matchi
   expect(box.height).toBeGreaterThanOrEqual(44);
   expect(box.height).toBeLessThanOrEqual(50);
   await page.mouse.move(box.x + 4, box.y + 4);
-  await expect.poll(() => page.getByRole('button', { name: `釘選 ${name}`, exact: true })
-    .evaluate(button => getComputedStyle(button.parentElement).opacity)).toBe('1');
+  await expect(row.getByRole('button', { name: `${name} 的更多動作`, exact: true })).toBeVisible();
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-  await page.getByRole('button', { name: `釘選 ${name}`, exact: true }).click();
+  await cardAction(page, name, `釘選 ${name}`);
   await expect(page.getByText('★ 常用釘選（1）')).toBeVisible();
   await page.reload();
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-  await expect(page.getByRole('button', { name: `取消釘選 ${name}`, exact: true })).toBeVisible();
-  await page.getByRole('button', { name: `取消釘選 ${name}`, exact: true }).click();
+  await cardAction(page, name, `取消釘選 ${name}`);
   await page.getByText(`${group}（1）`).click();
   await expect(page.getByRole('button', { name: `連線 ${name}`, exact: true })).toBeHidden();
   await page.reload();
@@ -187,7 +185,7 @@ test('ui: group field edits the compatible name prefix', async ({ page }) => {
   const original = `舊群組 ${Date.now()} / 主機`;
   await addConnection(page, original, 'ssh', 'example.invalid');
   await page.getByRole('button', { name: `連線 ${original}`, exact: true }).focus();
-  await page.getByRole('button', { name: `編輯 ${original}`, exact: true }).click();
+  await cardAction(page, original, `編輯 ${original}`);
   const editor = page.getByRole('dialog', { name: '編輯連線' });
   await expect(editor.getByLabel('連線名稱')).toHaveValue('主機');
   const group = editor.getByLabel('所屬群組（選填）');
@@ -346,7 +344,7 @@ test('ui: editor identity probe rejects stale results and never saves trust auto
   });
   await page.reload();
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-  await page.getByRole('button', { name: `編輯 ${name}` }).click();
+  await cardAction(page, name, `編輯 ${name}`);
   const dialog = page.getByRole('dialog', { name: '編輯連線' });
   const button = dialog.getByRole('button', { name: '探測主機身分' });
   await button.click();
@@ -468,7 +466,7 @@ test('ui: duplicating a host omits secrets and drops trust only when its destina
   expect(response.status()).toBe(201);
   await page.reload();
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-  await page.getByRole('button', { name: `編輯 ${name}`, exact: true }).click();
+  await cardAction(page, name, `編輯 ${name}`);
   await page.getByRole('dialog', { name: '編輯連線' })
     .getByRole('button', { name: '複製為新連線' }).click();
   const fromEditor = page.getByRole('dialog', { name: '複製連線' });
@@ -478,11 +476,11 @@ test('ui: duplicating a host omits secrets and drops trust only when its destina
   await page.keyboard.press('Control+d');
   await expect(page.getByRole('dialog', { name: '複製連線' })).toBeVisible();
   await page.getByRole('dialog', { name: '複製連線' }).getByRole('button', { name: '取消' }).click();
-  await page.getByRole('button', { name: `釘選 ${name}`, exact: true }).focus();
+  await page.getByRole('button', { name: `${name} 的更多動作`, exact: true }).focus();
   await page.keyboard.press('Alt+d');
   await expect(page.getByRole('dialog', { name: '複製連線' })).toBeVisible();
   await page.getByRole('dialog', { name: '複製連線' }).getByRole('button', { name: '取消' }).click();
-  const intercepted = await page.getByRole('button', { name: `釘選 ${name}`, exact: true }).evaluate(button => {
+  const intercepted = await page.getByRole('button', { name: `${name} 的更多動作`, exact: true }).evaluate(button => {
     const event = new KeyboardEvent('keydown', { key: 'd', ctrlKey: true, altKey: true, bubbles: true, cancelable: true });
     button.dispatchEvent(event);
     return event.defaultPrevented;
@@ -491,7 +489,7 @@ test('ui: duplicating a host omits secrets and drops trust only when its destina
   await expect(page.getByRole('dialog', { name: '複製連線' })).toBeHidden();
   for (const changed of [false, true]) {
     await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-    await page.getByRole('button', { name: `複製 ${name}`, exact: true }).click();
+    await cardAction(page, name, `複製 ${name}`);
     const dialog = page.getByRole('dialog', { name: '複製連線' });
     await expect(dialog.getByLabel('連線名稱')).toHaveValue(name.replace(/01$/, '02'));
     const host = dialog.getByLabel('主機名稱或 IP');
@@ -522,7 +520,7 @@ test('ui: RDP clone retains its certificate only for the same destination', asyn
   await page.reload();
   for (const change of ['same', 'host', 'port', 'protocol']) {
     await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-    await page.getByRole('button', { name: `複製 ${name}`, exact: true }).click();
+    await cardAction(page, name, `複製 ${name}`);
     const dialog = page.getByRole('dialog', { name: '複製連線' });
     if (change === 'host') await dialog.getByLabel('主機名稱或 IP').fill('other.example');
     if (change === 'port') await dialog.getByLabel('連接埠').fill('3390');
@@ -627,7 +625,7 @@ test('ui: deleting a host asks first, defaults to the safe choice, and can be ca
   const card = page.getByRole('button', { name: `連線 ${name}`, exact: true });
   await card.focus();
 
-  await page.getByRole('button', { name: `刪除 ${name}`, exact: true }).click();
+  await cardAction(page, name, `刪除 ${name}`);
   const dialog = page.getByRole('dialog', { name: `刪除「${name}」？` });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused();
@@ -636,7 +634,7 @@ test('ui: deleting a host asks first, defaults to the safe choice, and can be ca
   await expect(card).toBeVisible();
 
   await card.focus();
-  await page.getByRole('button', { name: `刪除 ${name}`, exact: true }).click();
+  await cardAction(page, name, `刪除 ${name}`);
   await page.getByRole('button', { name: '刪除這台主機', exact: true }).click();
   await expect(card).toHaveCount(0);
   await expect(page.getByText(`已刪除「${name}」`)).toBeVisible();
@@ -730,7 +728,7 @@ test('ui: advanced settings are saved, restored, and dropped when the protocol c
 
   // reopening restores them
   await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-  await page.getByRole('button', { name: `編輯 ${name}`, exact: true }).click();
+  await cardAction(page, name, `編輯 ${name}`);
   await expect(form.getByLabel('字型大小（pt）')).toHaveValue('16');
   await expect(form.getByLabel('配色')).toHaveValue('green-black');
   await expect(form.getByRole('checkbox', { name: /唯讀/ })).toBeChecked();
@@ -839,7 +837,7 @@ for (const scheme of ['light', 'dark']) {
     }
 
     await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-    await page.getByRole('button', { name: `刪除 ${name}`, exact: true }).click();
+    await cardAction(page, name, `刪除 ${name}`);
     await expectAccessible(page, `confirm dialog (${scheme})`);
     await page.getByRole('button', { name: '取消' }).click();
 

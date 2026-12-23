@@ -1,7 +1,7 @@
 // Windows 本機跨介面回歸：Rust SSH fixture 與 Rust Web 服務由外層測試啟動。
 const { test, expect } = require('@playwright/test');
 const { generateKeyPairSync } = require('node:crypto');
-const { login, ready, visibleInk } = require('./helpers');
+const { login, ready, visibleInk, cardAction } = require('./helpers');
 
 test.skip(!process.env.CRACAMOLE_LOCAL_SSH_PORT, '需由 Rust 本機 SSH 測試啟動 fixture');
 
@@ -72,7 +72,7 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
   const secondId = (await other.json()).id;
   await page.reload();
   await page.getByRole('button', { name: '連線 Local SSH regression', exact: true }).focus();
-  await page.getByRole('button', { name: '編輯 Local SSH regression' }).click();
+  await cardAction(page, 'Local SSH regression', '編輯 Local SSH regression');
   const editor = page.getByRole('dialog', { name: '編輯連線' });
   const probe = editor.getByRole('button', { name: '探測主機身分' });
   await probe.click();

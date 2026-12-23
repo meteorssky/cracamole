@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { ready, login } = require('./helpers');
+const { ready, login, cardAction } = require('./helpers');
 
 test('connection cards show policy and retain failure until logout', async ({ page, request }, info) => {
   await ready(request);
@@ -36,10 +36,16 @@ test('connection cards show policy and retain failure until logout', async ({ pa
   const policyBox = await longCard.getByText('唯讀', { exact: true }).boundingBox();
   expect(policyBox.x + policyBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
   await expect(card).toContainText('未連線');
-  await card.hover();
-  await expect(card.locator('.card__status')).toBeVisible();
-  await card.getByRole('button', { name: `複製 ${name}` }).focus();
-  await expect(card.locator('.card__status')).toBeVisible();
+  const more = card.getByRole('button', { name: `${name} 的更多動作`, exact: true });
+  await expect(more).toBeVisible();
+  await more.click();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('menuitem', { name: `編輯 ${name}`, exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('menuitem', { name: `複製 ${name}`, exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toBeHidden();
+  await expect(more).toBeFocused();
   await card.getByRole('button', { name: `連線 ${name}`, exact: true }).click();
   await expect(page.getByRole('alert')).toBeVisible();
   const failure = await page.locator('#terminal-status').textContent();
@@ -78,8 +84,11 @@ test('updating connection status preserves keyboard focus on the same card', asy
     library.setActive(id, 'connecting', '正在連線…');
   }, ids[0]);
   await expect(open).toBeFocused();
-  await card.getByRole('button', { name: `釘選 ${name}` }).click();
-  await expect(card.getByRole('button', { name: `取消釘選 ${name}` })).toBeFocused();
+  await cardAction(page, name, `釘選 ${name}`, { card });
+  const more = card.getByRole('button', { name: `${name} 的更多動作`, exact: true });
+  await expect(more).toBeFocused();
+  await more.press('Enter');
+  await expect(page.getByRole('menuitem', { name: `取消釘選 ${name}`, exact: true })).toBeVisible();
 });
 
 test('updating connection status preserves group control focus', async ({ page, request }, info) => {
@@ -109,7 +118,7 @@ test('updating connection status preserves group control focus', async ({ page, 
   await expect(add).toBeFocused();
 });
 
-test('recent and connected filters follow session state and search', async ({ page, request }, info) => {
+test('the recent filter and the open list follow session state', async ({ page, request }, info) => {
   await ready(request);
   await login(page, { fresh: true });
   const prefix = `快速篩選 ${info.project.name} ${Date.now()}`;
@@ -131,16 +140,14 @@ test('recent and connected filters follow session state and search', async ({ pa
   }, ids[0]);
   const filters = page.getByRole('group', { name: '篩選連線' });
   const recent = filters.getByRole('button', { name: '最近', exact: true });
-  const connected = filters.getByRole('button', { name: '已連線', exact: true });
-  await connected.click();
-  await expect(connected).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('button', { name: `連線 ${prefix} 最近`, exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: `連線 ${prefix} 未使用` })).toHaveCount(0);
+  const opened = page.getByRole('region', { name: /已開啟/ });
+  await expect(opened.getByRole('button', { name: `切換至 ${prefix} 最近（已連線）` })).toBeVisible();
+  await expect(opened.getByRole('button')).toHaveCount(1);
   await page.evaluate(async id => {
     const library = await import(new URL('./views/library.js', document.querySelector('script[type="module"]').src));
     library.setActive(id, 'closed', '連線已結束');
   }, ids[0]);
-  await expect(page.getByRole('button', { name: `連線 ${prefix} 最近`, exact: true })).toHaveCount(0);
+  await expect(opened).toBeHidden();
   await recent.click();
   await expect(recent).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: `連線 ${prefix} 最近`, exact: true })).toBeVisible();

@@ -20,47 +20,34 @@ const statuses = new Map([
   ['c', { dot: 'connecting', text: '正在連線…' }],
   ['d', { dot: 'closed', text: '連線已結束' }],
 ]);
-const state = { statuses, pinned: new Set(['a', 'd']), recent: new Map([['b', 1], ['c', 2]]) };
+const recent = new Map([['b', 1], ['c', 2]]);
 
 async function ids(options) {
   const { isVisible } = await load();
-  return list.filter(item => isVisible(item, { ...state, ...options })).map(item => item.id);
+  return list.filter(item => isVisible(item, { recent, ...options })).map(item => item.id);
 }
 
-test('no filter shows everything', async () => {
+test('all shows everything, recent only recently used hosts', async () => {
   assert.deepStrictEqual(await ids({}), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepStrictEqual(await ids({ filter: 'recent' }), ['b', 'c']);
 });
 
-test('each status filter on its own', async () => {
-  assert.deepStrictEqual(await ids({ status: 'pinned' }), ['a', 'd']);
-  assert.deepStrictEqual(await ids({ status: 'recent' }), ['b', 'c']);
-  assert.deepStrictEqual(await ids({ status: 'connected' }), ['a', 'b']);
+test('search finds hosts by protocol name', async () => {
+  for (const [query, expected] of [['ssh', ['a', 'c']], ['rdp', ['b']], ['vnc', ['d']], ['telnet', ['e']]]) {
+    assert.deepStrictEqual(await ids({ query }), expected);
+  }
 });
 
-test('each protocol filter on its own', async () => {
-  assert.deepStrictEqual(await ids({ protocol: 'ssh' }), ['a', 'c']);
-  assert.deepStrictEqual(await ids({ protocol: 'rdp' }), ['b']);
-  assert.deepStrictEqual(await ids({ protocol: 'vnc' }), ['d']);
-  assert.deepStrictEqual(await ids({ protocol: 'telnet' }), ['e']);
-});
-
-test('status and protocol filters intersect', async () => {
-  assert.deepStrictEqual(await ids({ status: 'connected', protocol: 'ssh' }), ['a']);
-  assert.deepStrictEqual(await ids({ status: 'pinned', protocol: 'rdp' }), []);
-});
-
-test('search intersects with both filters', async () => {
+test('search intersects with the filter', async () => {
   assert.deepStrictEqual(await ids({ query: '正式' }), ['a', 'b']);
-  assert.deepStrictEqual(await ids({ query: '正式', protocol: 'rdp' }), ['b']);
-  assert.deepStrictEqual(await ids({ query: '未分類', status: 'recent' }), ['c']);
-  assert.deepStrictEqual(await ids({ query: 'c.test', status: 'connected' }), []);
+  assert.deepStrictEqual(await ids({ query: '正式', filter: 'recent' }), ['b']);
+  assert.deepStrictEqual(await ids({ query: '未分類', filter: 'recent' }), ['c']);
 });
 
 test('an exact destination match relaxes the text search only', async () => {
-  const exactIds = new Set(['c']);
-  assert.deepStrictEqual(await ids({ query: 'ssh://nomatch', exactIds }), ['c']);
-  assert.deepStrictEqual(await ids({ query: 'ssh://nomatch', exactIds, protocol: 'rdp' }), []);
-  assert.deepStrictEqual(await ids({ query: 'ssh://nomatch', exactIds, status: 'pinned' }), []);
+  const exactIds = new Set(['a']);
+  assert.deepStrictEqual(await ids({ query: 'ssh://nomatch', exactIds }), ['a']);
+  assert.deepStrictEqual(await ids({ query: 'ssh://nomatch', exactIds, filter: 'recent' }), []);
 });
 
 test('open list holds connected and connecting hosts only, in list order', async () => {

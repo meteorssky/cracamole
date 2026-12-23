@@ -102,11 +102,10 @@
   inline-size: var(--drawer-w);
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
   /* the floating status bar covers the bottom edge (drawer.js measures it; it wraps when narrow) */
   padding-block-end: var(--dock-h, var(--statusbar-h));
-  scroll-padding-block-end: calc(var(--dock-h, var(--statusbar-h)) + var(--tap));
   background: var(--surface-raised);
   border-inline-end: 1px solid var(--border);
   overflow-y: auto;
@@ -125,6 +124,17 @@
   display: none;
 }
 
+.drawer .field .input {
+  min-block-size: 2.25rem;
+  padding-block: 0;
+}
+
+@media (pointer: coarse) {
+  .drawer .field .input {
+    min-block-size: var(--tap);
+  }
+}
+
 .drawer__head {
   display: flex;
   align-items: center;
@@ -138,19 +148,33 @@
   gap: var(--space-1);
 }
 
-/* sticky inside the scrolling drawer; margin pushes it down when the list is short */
-.drawer__foot {
-  position: sticky;
-  inset-block-end: 0;
-  z-index: 7;
+/* only the list scrolls; on very short screens the whole drawer scrolls as a fallback */
+.drawer__scroll {
+  flex: 1 1 0;
   display: flex;
-  margin-block-start: auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-block-size: 8rem;
+  overflow-y: auto;
+  /* room for the cards' focus outline inside the scroll container */
+  margin-inline: calc(-1 * var(--space-1));
+  padding-inline: var(--space-1);
+  padding-block-end: var(--space-1);
+}
+
+.drawer__scroll > * {
+  flex: none;
+}
+
+.drawer__foot {
+  position: relative;
+  display: flex;
   padding-block: var(--space-1);
-  background: var(--surface-raised);
   border-block-start: 1px solid var(--border);
 }
 
 .drawer__menu {
+  z-index: 7;
   position: absolute;
   inset-block-end: 100%;
   inset-inline-start: 0;

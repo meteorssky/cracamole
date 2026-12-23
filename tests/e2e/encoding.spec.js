@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
-const { compose, ready, login, remoteFile, visibleInk, shellQuote, selectProtocol } = require('./helpers');
+const { compose, ready, login, remoteFile, visibleInk, shellQuote, selectProtocol, cardAction } = require('./helpers');
 
 // Fixed wire vectors, independent of the product's encoding library.
 const cases = [
@@ -52,7 +52,7 @@ test('encoding: editing a saved API alias keeps its encoding', async ({ page }) 
     const saved = await response.json();
     await page.reload();
     await page.getByRole('button', { name: `連線 ${name}`, exact: true }).focus();
-    await page.getByRole('button', { name: `編輯 ${name}`, exact: true }).click();
+    await cardAction(page, name, `編輯 ${name}`);
     const form = page.locator('#connection-form');
     await expect(form.getByLabel('文字編碼', { exact: true })).toHaveValue(label);
     await form.getByRole('button', { name: '儲存連線' }).click();

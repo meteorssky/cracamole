@@ -153,4 +153,10 @@ async function addConnection(page, name, protocol, host = 'backend', port = '', 
   await expect(page.getByRole('button', { name: `連線 ${name}`, exact: true })).toBeVisible();
 }
 
-module.exports = { PASSWORD, compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection, shellQuote, selectProtocol, protocolLabel };
+// Card actions live in the card's "⋯" menu; `label` is the menu item's accessible name.
+async function cardAction(page, name, label, { card = page } = {}) {
+  await card.getByRole('button', { name: `${name} 的更多動作`, exact: true }).click();
+  await page.getByRole('menuitem', { name: label, exact: true }).click();
+}
+
+module.exports = { cardAction, PASSWORD, compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection, shellQuote, selectProtocol, protocolLabel };
