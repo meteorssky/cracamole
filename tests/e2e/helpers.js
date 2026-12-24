@@ -15,15 +15,20 @@ function run(command, args) {
   return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 });
 }
 
+// The docker CLI on the fixture host, over ssh when that host is remote.
+function docker(args) {
+  const remote = process.env.CRACAMOLE_E2E_SSH;
+  return remote
+    ? run('ssh', [...SSH_OPTIONS, remote, ['docker', ...args].map(shellQuote).join(' ')])
+    : run('docker', args);
+}
+
 function compose(args) {
   const remote = process.env.CRACAMOLE_E2E_SSH;
   const directory = process.env.CRACAMOLE_E2E_REMOTE_DIR;
   if (remote && !directory) throw new Error('CRACAMOLE_E2E_REMOTE_DIR is required');
   const file = remote ? `${directory}/docker/compose.e2e.yml` : path.resolve(__dirname, '../../docker/compose.e2e.yml');
-  const command = ['compose', '-p', 'cracamole-e2e', '-f', file, ...args];
-  return remote
-    ? run('ssh', [...SSH_OPTIONS, remote, ['docker', ...command].map(shellQuote).join(' ')])
-    : run('docker', command);
+  return docker(['compose', '-p', 'cracamole-e2e', '-f', file, ...args]);
 }
 
 // Contents of a file inside a fixture container ('' when it does not exist yet).
@@ -190,4 +195,4 @@ async function menuClick(page, selector) {
   await page.locator(selector).click();
 }
 
-module.exports = { menuClick, cardAction, PASSWORD, compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection, shellQuote, selectProtocol, protocolLabel };
+module.exports = { menuClick, cardAction, PASSWORD, docker, compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection, shellQuote, selectProtocol, protocolLabel };
