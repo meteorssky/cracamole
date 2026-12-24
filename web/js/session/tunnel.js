@@ -116,6 +116,7 @@ export function createBinaryTunnel(tunnelURL, onFrame) {
       return;
     if (!elements.length)
       return;
+    if (socket.readyState > 1) return; // closing or closed: nobody is listening
     socket.send(Guacamole.Parser.toInstruction(elements));
   };
 

@@ -5,13 +5,17 @@ const { ready, login } = require('./helpers');
 
 test.beforeAll(async ({ request }) => ready(request));
 
+// What the page sees when the tunnel is lost. Scripts may not send the codes a browser reports by
+// itself (1001, 1006), so the Guacamole status those map to is given as the reason.
+const LOST = { code: 3000, reason: '519' };
+
 async function openSimulated(page, name) {
   const link = { opened: 0, refuse: 0, socket: null };
   await page.routeWebSocket(/\/tunnel\?/, socket => {
     link.opened += 1;
     if (link.refuse > 0) {
       link.refuse -= 1;
-      socket.close({ code: 1011 });
+      socket.close(LOST);
       return;
     }
     link.socket = socket;
@@ -54,7 +58,7 @@ test('ui: a session lost to a suspended page reconnects once the page is visible
   try {
     await setHidden(page, true);
     await suspend(page);
-    await link.socket.close({ code: 1001 });
+    await link.socket.close(LOST);
     await expect(page.locator('#overlay-title')).toHaveText('連線因分頁暫停而中斷');
     await page.waitForTimeout(500);
     expect(link.opened, 'a hidden page would only be suspended again').toBe(1);
@@ -75,7 +79,7 @@ test('ui: automatic reconnection gives up after three attempts', async ({ page }
   try {
     link.refuse = 99;
     await suspend(page);
-    await link.socket.close({ code: 1001 });
+    await link.socket.close(LOST);
     await expect.poll(() => link.opened, { timeout: 20000 }).toBe(4);
     await page.waitForTimeout(9000);
     expect(link.opened).toBe(4);
@@ -88,7 +92,7 @@ test('ui: automatic reconnection gives up after three attempts', async ({ page }
 test('ui: a remote logout or an ordinary failure is not reconnected', async ({ page }) => {
   const link = await openSimulated(page, '不自動重連測試');
   try {
-    await link.socket.close({ code: 1011 });
+    await link.socket.close(LOST);
     await expect(page.locator('#overlay-retry')).toBeVisible();
     await page.waitForTimeout(1000);
     expect(link.opened).toBe(1);
