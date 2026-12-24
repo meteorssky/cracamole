@@ -11,6 +11,7 @@ mod session;
 pub mod settings;
 
 pub use args::ARGS;
+pub use keys::{inspect_private_key, InspectError, KeyInfo};
 pub use probe::{probe_host_key, HostKeyInfo};
 pub use session::run_ssh;
 pub use settings::SshSettings;
