@@ -314,7 +314,13 @@ test('ui: hovering a host on the toolbar shows its current screen', async ({ pag
     await expect(peek).toBeVisible();
     await host('懸停甲').click();
     await expect(page.locator('#terminal-name')).toHaveText('懸停甲');
+    // The other host is now under the resting pointer: nothing opens until the pointer moves.
+    await expect(host('懸停乙')).toBeVisible();
+    await page.waitForTimeout(500);
     await expect(peek).toBeHidden();
+    const next = await host('懸停乙').boundingBox();
+    await page.mouse.move(next.x + 12, next.y + 12);
+    await expect(peek).toContainText('懸停乙');
   } finally {
     await page.request.delete(`api/connections/${id}`, { headers });
     await link.close();

@@ -248,19 +248,22 @@
 }
 
 .previews__items {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
   gap: var(--space-4);
-  margin: 0;
+  max-inline-size: 80rem;
+  margin: 0 auto;
   padding: 0;
   list-style: none;
 }
 
 .preview {
-  flex: 1 1 24rem;
   min-inline-size: 0;
-  max-inline-size: 40rem;
+}
+
+.preview:only-child {
+  justify-self: center;
+  inline-size: min(40rem, 100%);
 }
 
 .preview__open {

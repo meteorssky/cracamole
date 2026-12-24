@@ -1,5 +1,6 @@
 import { $, el } from '../util/dom.js';
 import { toast } from '../ui/toast.js';
+import { hidePeek } from './peek.js';
 
 // The connection library: always visible when idle, tucked away during a session to give the terminal the space.
 export function setDrawerOpen(open) {
@@ -257,6 +258,7 @@ function renderToolbar() {
 }
 
 function setToolbarMenu(open) {
+  if (!open) hidePeek(); // its button vanishes without a pointerleave
   $('toolbar-menu').hidden = !open;
   $('toolbar-more').setAttribute('aria-expanded', String(open));
 }
@@ -344,6 +346,7 @@ export function initDrawer() {
   initLibraryMenu();
   initCardMenu();
   initToolbarMenu();
+  window.addEventListener('resize', hidePeek);
   // 狀態列浮在抽屜底部上方；依實際高度留白（含安全區域），固定頁尾才不會被蓋住。
   // 同一個觀察者也依工具列自身寬度重新配置按鈕。
   new ResizeObserver(() => {
