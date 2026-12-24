@@ -274,6 +274,18 @@
   text-overflow: ellipsis;
 }
 
+/* 金鑰說明排在端點與圖示之後；同一行放不下才換行，不擠掉端點。 */
+.card__meta:has(.card__key) {
+  flex-wrap: wrap;
+}
+
+.card__key {
+  order: 1;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .card__policy {
   position: relative;
   display: inline-flex;

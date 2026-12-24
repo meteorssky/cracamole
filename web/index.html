@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="/assets/css/components/toast.css">
   <link rel="stylesheet" href="/assets/css/components/keybar.css">
   <link rel="stylesheet" href="/assets/css/components/banner.css">
+  <link rel="stylesheet" href="/assets/css/components/keys.css">
   <link rel="stylesheet" href="/assets/css/components/health.css">
   <link rel="stylesheet" href="/assets/css/components/sysinfo.css">
   <script type="module" src="/assets/js/main.js"></script>
@@ -245,6 +246,7 @@
           </div>
           <div class="statusbar__separator" role="separator"></div>
           <div id="menu-app" class="statusbar__section" role="group" aria-label="應用程式">
+            <button id="open-keys" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1">金鑰庫…</button>
             <button id="open-logs" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1">系統日誌</button>
             <button id="theme-toggle" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1">淺色主題</button>
             <button id="logout" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1">登出</button>
@@ -304,6 +306,7 @@
                 <div class="protocol-segments" role="radiogroup" aria-labelledby="auth-label">
                   <label class="protocol-segment"><input class="protocol-segment__input" type="radio" name="auth" value="password" aria-label="密碼驗證" checked><span class="protocol-segment__label">密碼</span></label>
                   <label class="protocol-segment"><input class="protocol-segment__input" type="radio" name="auth" value="key" aria-label="私鑰驗證"><span class="protocol-segment__label">私鑰</span></label>
+                  <label class="protocol-segment"><input class="protocol-segment__input" type="radio" name="auth" value="vault" aria-label="金鑰庫驗證"><span class="protocol-segment__label">金鑰庫</span></label>
                 </div>
               </div>
               <div class="field editor__secret" id="password-field">
@@ -321,6 +324,14 @@
                   <label class="field__label" for="f-passphrase">私鑰密語</label>
                   <input class="input" id="f-passphrase" name="passphrase" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true">
                 </div>
+              </div>
+              <div class="field editor__full" id="vault-field" hidden>
+                <label class="field__label" for="f-key-id">金鑰</label>
+                <div class="editor__vault">
+                  <select class="input" id="f-key-id" name="key-id" aria-describedby="error-key-id"></select>
+                  <button id="manage-keys" class="btn btn--small" type="button">管理金鑰</button>
+                </div>
+                <p class="field__error" id="error-key-id" role="alert" hidden></p>
               </div>
               <p class="field__hint editor__full" id="hint-other-auth" hidden>另一種驗證方式已保存</p>
             </div>
@@ -412,6 +423,58 @@
         <button id="save-and-connect" class="btn btn--primary" type="button">儲存並連線</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="keys-dialog" class="dialog dialog--keys" aria-labelledby="keys-title">
+    <div class="dialog__form">
+      <div class="dialog__head">
+        <h2 id="keys-title">金鑰庫</h2>
+        <button id="close-keys" class="btn btn--quiet btn--icon" type="button" aria-label="關閉金鑰庫">✕</button>
+      </div>
+      <div class="dialog__body">
+        <div id="keys-list-view" class="keys">
+          <p class="muted small">多台 SSH 主機可共用同一把私鑰。私鑰保存在伺服器，新增後無法再讀出。</p>
+          <div id="keys-alert" class="form-error" role="alert" hidden>
+            <p id="keys-alert-text"></p>
+            <ul id="keys-alert-names" class="keys__names"></ul>
+          </div>
+          <p id="keys-status" class="muted" role="status" hidden></p>
+          <button id="keys-reload" class="btn btn--small" type="button" hidden>重新載入</button>
+          <p id="keys-empty" class="muted" hidden>尚未保存任何金鑰。按「新增金鑰」貼上或載入私鑰，之後在連線的「驗證方式」選「金鑰庫」即可使用。</p>
+          <ul id="keys-list" class="keys__list" aria-label="已保存的金鑰"></ul>
+          <button id="add-key" class="btn btn--primary keys__add" type="button">新增金鑰</button>
+        </div>
+        <form id="key-form" class="keys" novalidate hidden aria-labelledby="key-form-title">
+          <h3 id="key-form-title"></h3>
+          <div class="field">
+            <label class="field__label" for="key-private" id="key-private-label">私鑰</label>
+            <textarea class="input" id="key-private" rows="6" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="OpenSSH、PEM 或 PuTTY 私鑰" aria-describedby="error-key-private"></textarea>
+            <p class="field__error" id="error-key-private" hidden></p>
+          </div>
+          <div class="field">
+            <label class="field__label" for="key-file">載入檔案</label>
+            <input class="input keys__file" id="key-file" type="file">
+          </div>
+          <div class="field">
+            <label class="field__label" for="key-name">金鑰名稱</label>
+            <input class="input" id="key-name" autocomplete="off" spellcheck="false" maxlength="128" aria-describedby="error-key-name">
+            <p class="field__error" id="error-key-name" hidden></p>
+          </div>
+          <div class="field">
+            <label class="field__label" for="key-passphrase">密語</label>
+            <input class="input" id="key-passphrase" type="password" autocomplete="new-password" data-1p-ignore data-lpignore="true" aria-describedby="key-passphrase-hint error-key-passphrase">
+            <p class="field__hint" id="key-passphrase-hint"></p>
+            <p class="field__error" id="error-key-passphrase" hidden></p>
+          </div>
+          <p id="key-form-error" class="form-error" role="alert" hidden></p>
+          <p id="key-secret-cleared" class="field__hint" role="status" hidden>為了安全，私鑰與密語欄位已清空；再次送出前請重新填寫。</p>
+          <div class="keys__buttons">
+            <button id="key-cancel" class="btn btn--quiet" type="button">返回清單</button>
+            <button id="key-save" class="btn btn--primary" type="submit">新增金鑰</button>
+          </div>
+        </form>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="portable-dialog" class="dialog" aria-labelledby="portable-title">

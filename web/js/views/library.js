@@ -1,5 +1,7 @@
 import { $, el } from '../util/dom.js';
+import { state } from '../state.js';
 import { defaultPort, endpoint, protocolLabel, quickAddress } from '../util/protocols.js';
+import { keyReferenceText } from '../util/keys.js';
 import { closeCardMenu, openCardMenu, openCardMenuId, setDrawerOpen } from './drawer.js';
 
 let connections = [];
@@ -204,7 +206,8 @@ function renderOpen() {
       class: 'open-list__item', type: 'button', 'data-open-id': connection.id,
       'data-active': connection.id === active.id ? 'true' : null,
       'aria-label': '切換至 ' + connection.name + '（' + status.text + '）',
-      title: connection.name + '\n' + endpoint(connection) + '\n' + status.text,
+      title: [connection.name, endpoint(connection),
+        keyReferenceText(connection, state.get('keys')), status.text].filter(Boolean).join('\n'),
       onclick: () => handlers.onOpen(connection),
     },
     el('span', { class: 'open-list__name' }, connection.name),
@@ -249,9 +252,10 @@ function card(connection, inPinnedGroup) {
   const status = statuses.get(connection.id) || { dot: 'idle', text: '未連線' };
   const trusted = connection.params['host-key'] || connection.params['server-cert-sha256'];
   const readOnly = connection.params['read-only'] === 'true';
+  const keyText = keyReferenceText(connection, state.get('keys'));
   const trustLabel = !trusted ? null : status.text === '身分不符' ? '已保存指紋' : '已信任';
   // 開啟按鈕的 ::after 蓋住整張卡片，滑鼠停在任何位置看到的都是這段提示。
-  const summary = [connection.name, '狀態：' + status.text,
+  const summary = [connection.name, '狀態：' + status.text, keyText,
     [trustLabel, readOnly ? '唯讀' : null].filter(Boolean).join('・')].filter(Boolean).join('\n');
   return el(
     'article',
@@ -278,6 +282,7 @@ function card(connection, inPinnedGroup) {
     ),
     el('p', { class: 'card__meta' },
       el('span', { class: 'card__endpoint' }, endpoint(connection)),
+      keyText ? el('span', { class: 'card__key', title: keyText }, keyText) : null,
       trusted ? (trustLabel === '已信任' ? policyIcon('trusted', trustLabel)
         : policyIcon('pinnedIdentity', trustLabel, 'warning')) : null,
       readOnly ? policyIcon('readOnly', '唯讀') : null),

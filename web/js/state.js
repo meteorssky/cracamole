@@ -1,5 +1,5 @@
 // One small observable store. Views read and write through it instead of touching each other.
-const data = { loggedIn: false, connections: [], activeId: null };
+const data = { loggedIn: false, connections: [], activeId: null, keys: undefined };
 const listeners = new Map();
 
 export const state = {

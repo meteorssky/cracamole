@@ -2,12 +2,19 @@
 #![forbid(unsafe_code)]
 
 pub mod credentials;
+pub mod keys;
 pub mod portable;
 
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io, path::PathBuf};
+use keys::KEY_ID;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const SECRETS: &[&str] = &["password", "private-key", "passphrase"];
 
@@ -95,6 +102,88 @@ fn invalid(field: &'static str, message: &'static str) -> Invalid {
     Invalid { field, message }
 }
 
+impl std::fmt::Display for Invalid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.field, self.message)
+    }
+}
+
+impl std::error::Error for Invalid {}
+
+/// `Store::save` 的拒絕原因；呼叫端可由 `get_ref` downcast 取回 [`Invalid`]。
+fn rejected(error: Invalid) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, error)
+}
+
+/// `key-id` 僅限 SSH，且與其他驗證方式（密碼、私鑰、密語）只能擇一：
+/// 只要這些參數出現就拒絕，即使值為空字串。
+fn check_key_reference(draft: &Draft) -> Result<(), Invalid> {
+    let Some(id) = draft.params.get(KEY_ID) else {
+        return Ok(());
+    };
+    if draft.protocol != "ssh" {
+        return Err(invalid(KEY_ID, "只有 SSH 連線可以使用金鑰庫。"));
+    }
+    if SECRETS.iter().any(|key| draft.params.contains_key(*key)) {
+        return Err(invalid(
+            KEY_ID,
+            "使用金鑰庫時不可同時填寫密碼、私鑰或密語，驗證方式只能擇一。",
+        ));
+    }
+    if !Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == *id) {
+        return Err(invalid(KEY_ID, "金鑰代號無效，請重新選擇金鑰。"));
+    }
+    Ok(())
+}
+
+fn create_private_dir(directory: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(directory)
+}
+
+/// 讀取私有 JSON 檔；不存在回傳 `None`。解析失敗只回傳固定訊息，
+/// 因為 serde 的錯誤可能引述檔案內的機密。
+fn read_private_json<T: DeserializeOwned>(
+    path: &Path,
+    corrupt: &'static str,
+) -> io::Result<Option<T>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => Zeroizing::new(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, corrupt))
+}
+
+/// 以同目錄暫存檔（Unix 為 0600）寫入、同步後原子替換。
+async fn write_atomic(path: PathBuf, bytes: Zeroizing<Vec<u8>>) -> io::Result<()> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 pub fn validate(draft: &Draft) -> Result<(), Invalid> {
     if draft.name.trim().is_empty() || draft.name.chars().count() > 120 {
         return Err(invalid("name", "請輸入 1 到 120 個字元的連線名稱。"));
@@ -109,9 +198,10 @@ pub fn validate(draft: &Draft) -> Result<(), Invalid> {
             "不支援這個協定，請改選 SSH、Telnet、RDP 或 VNC。",
         ));
     };
+    check_key_reference(draft)?;
     if draft.params.len() > 64
         || draft.params.iter().any(|(key, value)| {
-            !plugin.arg_names().contains(&key.as_str())
+            !(key == KEY_ID || plugin.arg_names().contains(&key.as_str()))
                 || value.chars().count() > guac_protocol::MAX_ELEMENT_LEN
                 || value.contains('\0')
         })
@@ -246,31 +336,11 @@ impl Store {
         let entries = tokio::task::spawn_blocking({
             let path = path.clone();
             move || -> io::Result<BTreeMap<String, Connection>> {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::DirBuilderExt;
-                    std::fs::DirBuilder::new()
-                        .recursive(true)
-                        .mode(0o700)
-                        .create(path.parent().unwrap())?;
-                }
-                #[cfg(not(unix))]
-                std::fs::create_dir_all(path.parent().unwrap())?;
-                match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            std::fs::set_permissions(
-                                &path,
-                                std::fs::Permissions::from_mode(0o600),
-                            )?;
-                        }
-                        serde_json::from_slice(&bytes).map_err(io::Error::other)
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-                    Err(e) => Err(e),
-                }
+                create_private_dir(path.parent().unwrap())?;
+                Ok(
+                    read_private_json(&path, "connections.json 格式無效，未做任何變更。")?
+                        .unwrap_or_default(),
+                )
             }
         })
         .await
@@ -293,11 +363,20 @@ impl Store {
         self.entries.lock().await.get(id).cloned()
     }
 
+    /// 新增或更新連線。`key-id` 規則不符或引用的金鑰不存在時回傳
+    /// `InvalidInput`，內含 [`Invalid`]。
     pub async fn save(
         &self,
         id: Option<&str>,
         draft: Draft,
     ) -> io::Result<Option<PublicConnection>> {
+        check_key_reference(&draft).map_err(rejected)?;
+        let reference = draft.params.get(KEY_ID).cloned();
+        // 持有到寫入完成，期間該金鑰不能被刪除。
+        let _references = match reference {
+            Some(_) => Some(keys::REFERENCES.lock().await),
+            None => None,
+        };
         let mut entries = self.entries.lock().await;
         let mut next = entries.clone();
         let id = match id {
@@ -305,9 +384,23 @@ impl Store {
             Some(_) => return Ok(None),
             None => Uuid::new_v4().to_string(),
         };
+        let uses_vault = reference.is_some();
+        if let Some(key) = reference {
+            let directory = self.path.parent().unwrap().to_path_buf();
+            if !keys::exists(directory, key).await? {
+                return Err(rejected(invalid(
+                    KEY_ID,
+                    "選擇的金鑰已不存在，請重新選擇。",
+                )));
+            }
+        }
         let mut params = draft.params;
         if let Some(old) = next.get(&id) {
-            if old.protocol == draft.protocol && same_destination(&old.params, &params) {
+            // 改用金鑰庫時捨棄已存的內嵌機密，兩者不可並存。
+            if !uses_vault
+                && old.protocol == draft.protocol
+                && same_destination(&old.params, &params)
+            {
                 for key in SECRETS {
                     if !params.contains_key(*key) {
                         if let Some(value) = old.params.get(*key) {
@@ -339,6 +432,9 @@ impl Store {
             return Ok(Err(invalid("connections", "匯入須包含 1 至 100 筆連線。")));
         }
         for draft in &drafts {
+            if draft.params.contains_key(KEY_ID) {
+                return Ok(Err(invalid(KEY_ID, "匯入資料不可包含金鑰庫引用。")));
+            }
             if draft
                 .params
                 .keys()
@@ -437,18 +533,8 @@ impl Store {
     }
 
     async fn persist(&self, entries: &BTreeMap<String, Connection>) -> io::Result<()> {
-        let path = self.path.clone();
-        let bytes = serde_json::to_vec_pretty(entries).map_err(io::Error::other)?;
-        tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-            temp.write_all(&bytes)?;
-            temp.as_file().sync_all()?;
-            temp.persist(path).map_err(|e| e.error)?;
-            Ok(())
-        })
-        .await
-        .map_err(io::Error::other)?
+        let bytes = Zeroizing::new(serde_json::to_vec_pretty(entries).map_err(io::Error::other)?);
+        write_atomic(self.path.clone(), bytes).await
     }
 }
 
@@ -588,5 +674,78 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    fn draft(protocol: &str, params: &[(&str, &str)]) -> Draft {
+        let mut draft = rdp(params);
+        draft.protocol = protocol.into();
+        draft
+    }
+
+    #[test]
+    fn key_reference_is_ssh_only_exclusive_and_a_uuid() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        assert!(validate(&draft("ssh", &[(KEY_ID, id)])).is_ok());
+        for protocol in ["rdp", "vnc", "telnet"] {
+            let error = validate(&draft(protocol, &[(KEY_ID, id)])).unwrap_err();
+            assert_eq!(error.field, KEY_ID);
+        }
+        for secret in SECRETS {
+            for value in ["value", ""] {
+                let both = draft("ssh", &[(KEY_ID, id), (secret, value)]);
+                assert_eq!(validate(&both).unwrap_err().field, KEY_ID);
+            }
+        }
+        for bad in [
+            "",
+            "abc",
+            "0f8fad5bd9cb469fa16570867728950e",
+            "0F8FAD5B-D9CB-469F-A165-70867728950E",
+            "{0f8fad5b-d9cb-469f-a165-70867728950e}",
+            "../keys",
+        ] {
+            let error = validate(&draft("ssh", &[(KEY_ID, bad)])).unwrap_err();
+            assert_eq!(error.field, KEY_ID, "accepted {bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_data_without_key_vault_behaves_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("connections.json"),
+            r#"{"legacy":{"id":"legacy","name":"old","protocol":"ssh",
+                "params":{"hostname":"h.example","private-key":"inline-key"}}}"#,
+        )
+        .unwrap();
+        let store = Store::open(dir.path().into()).await.unwrap();
+        let listed = store.list().await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].configured_secrets, ["private-key"]);
+        let saved = store
+            .save(Some("legacy"), draft("ssh", &[]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.configured_secrets, ["private-key"]);
+        assert!(!saved.params.contains_key(KEY_ID));
+        assert_eq!(
+            store.get("legacy").await.unwrap().params["private-key"],
+            "inline-key"
+        );
+        assert!(!dir.path().join("keys.json").exists());
+        let keys = keys::KeyStore::open(dir.path().into()).await.unwrap();
+        assert!(keys.list().await.is_empty());
+        assert!(!dir.path().join("keys.json").exists());
+    }
+
+    #[tokio::test]
+    async fn import_new_rejects_key_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().into()).await.unwrap();
+        let entry = draft("ssh", &[(KEY_ID, "0f8fad5b-d9cb-469f-a165-70867728950e")]);
+        let error = store.import_new(vec![entry]).await.unwrap().err().unwrap();
+        assert_eq!(error.field, KEY_ID);
+        assert!(store.list().await.is_empty());
     }
 }

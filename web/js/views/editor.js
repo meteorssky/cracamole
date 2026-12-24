@@ -4,6 +4,10 @@ import { $ } from '../util/dom.js';
 import { openDialog } from '../ui/dialog.js';
 import { initEditorIdentity, refreshEditorIdentity } from './editor-identity.js';
 import {
+  initEditorKeys, resetKeyField, savedKeyId, selectedKeyId, selectKey,
+} from './editor-keys.js';
+import { applyCredentials, KEY_PARAM, keySelectionProblem, SECRET_PARAMS } from '../util/keys.js';
+import {
   allProtocols, defaultAuth, defaultPort, effectiveName, otherAuthSaved, planAddress,
   portForProtocol, protocolArgs, quickAddress, readEditorMemory, rememberEditor, rememberedUser,
 } from '../util/protocols.js';
@@ -16,7 +20,6 @@ import {
   validateOptions,
 } from './options.js';
 
-const SECRET_FIELDS = ['password', 'private-key', 'passphrase'];
 const FIELD_ERROR_IDS = {
   name: 'error-name',
   group: 'error-group',
@@ -24,6 +27,7 @@ const FIELD_ERROR_IDS = {
   port: 'error-port',
   hostname: 'error-hostname',
   'server-cert-sha256': 'error-server-cert-sha256',
+  [KEY_PARAM]: 'error-key-id',
 };
 
 // Parameters owned by the protocol-specific form groups (or fixed values). A value is written
@@ -85,10 +89,15 @@ function setExtraOpen(open) {
 function applyAuth() {
   const f = form();
   const ssh = f.elements.protocol.value === 'ssh';
-  const auth = ssh && f.elements.auth.value === 'key' ? 'key' : 'password';
+  const auth = ssh ? f.elements.auth.value : 'password';
   $('editor-account').setAttribute('data-auth', String(ssh));
-  $('password-field').hidden = auth === 'key';
+  $('password-field').hidden = auth !== 'password';
   $('key-fields').hidden = auth !== 'key';
+  $('vault-field').hidden = auth !== 'vault';
+  // 使用金鑰庫時後端會捨棄已存的內嵌機密，不需要另外勾選清除。
+  $('clear-secrets-row').hidden = auth === 'vault' || configuredSecrets.length === 0;
+  $('hint-other-auth').textContent = auth === 'vault'
+    ? '儲存後會移除這條連線已保存的密碼與私鑰' : '另一種驗證方式已保存';
   $('hint-other-auth').hidden = !(ssh && otherAuthSaved(configuredSecrets, auth));
 }
 
@@ -118,7 +127,7 @@ function applyProtocol() {
   const f = form();
   const protocol = f.elements.protocol.value;
   if (appliedProtocol !== null && appliedProtocol !== protocol) {
-    for (const key of SECRET_FIELDS) f.elements[key].value = '';
+    for (const key of SECRET_PARAMS) f.elements[key].value = '';
     f.elements['clear-secrets'].checked = false;
     fillSecretHints(editing?.protocol === protocol ? editing : null);
     if (!userTyped) f.elements.username.value = rememberedUser(memory, protocol);
@@ -175,6 +184,14 @@ function validate(f) {
     return ['name', '請輸入 1 到 120 個字元的連線名稱。'];
   }
   if (Array.from(fullName(f)).length > 120) return ['name', '連線名稱加上群組不可超過 120 個字元。'];
+  const keyProblem = keySelectionProblem({
+    protocol: f.elements.protocol.value,
+    auth: f.elements.auth.value,
+    keyId: selectedKeyId(),
+    savedId: savedKeyId(),
+    keys: state.get('keys'),
+  });
+  if (keyProblem) return keyProblem;
   const port = f.elements.port.value.trim();
   if (port && !(/^[0-9]+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535)) {
     return ['port', '連接埠須為 1 到 65535 的數字，或留空使用預設值。'];
@@ -189,10 +206,13 @@ function buildParams(f, protocol) {
   // the same destination and retains the saved secrets.
   const source = editing || cloneSource;
   if (source && !source.params?.port && !portTyped) params.port = '';
-  for (const key of SECRET_FIELDS) {
-    const value = f.elements[key].value;
-    if (value || f.elements['clear-secrets'].checked) params[key] = value;
-  }
+  applyCredentials(params, {
+    protocol,
+    auth: f.elements.auth.value,
+    keyId: selectedKeyId(),
+    secrets: Object.fromEntries(SECRET_PARAMS.map(name => [name, f.elements[name].value])),
+    clearSecrets: f.elements['clear-secrets'].checked,
+  });
   const accepted = protocolArgs(protocol);
   for (const [name, read] of FORM_PARAMS) {
     if (accepted.has(name)) params[name] = read(f);
@@ -209,7 +229,8 @@ function buildParams(f, protocol) {
   // The server rejects parameters a protocol does not declare, so never carry over leftovers
   // from another protocol the connection used before.
   for (const key of Object.keys(params)) {
-    if (!accepted.has(key)) delete params[key];
+    // `key-id` 是儲存層參數，不在協定宣告內；applyCredentials 只在 SSH 寫入它。
+    if (key !== KEY_PARAM && !accepted.has(key)) delete params[key];
   }
   return params;
 }
@@ -217,7 +238,7 @@ function buildParams(f, protocol) {
 function fillSecretHints(connection) {
   const configured = connection?.configured_secrets || [];
   const hints = { password: 'hint-password', 'private-key': 'hint-private-key' };
-  for (const secret of SECRET_FIELDS) {
+  for (const secret of SECRET_PARAMS) {
     form().elements[secret].placeholder = configured.includes(secret) ? '已設定；留空保留' : '';
   }
   const passwordHint = $(hints.password);
@@ -263,7 +284,8 @@ export function openEditor(connection = null, protocol = null) {
   f.elements['ignore-cert'].checked = params['ignore-cert'] === 'true';
   fillSecretHints(connection);
   f.elements.auth.value = defaultAuth(
-    connection ? connection.configured_secrets || [] : null, memory.auth);
+    connection ? connection.configured_secrets || [] : null, memory.auth, params[KEY_PARAM]);
+  resetKeyField(params[KEY_PARAM] || '');
   applyProtocol();
   updateNamePreview();
   setExtraOpen(Boolean(params['host-key'] || params['server-cert-sha256']));
@@ -308,7 +330,7 @@ function duplicateName(name) {
 
 export function duplicateConnection(connection) {
   const publicParams = Object.fromEntries(
-    Object.entries(connection.params || {}).filter(([key]) => !SECRET_FIELDS.includes(key)),
+    Object.entries(connection.params || {}).filter(([key]) => !SECRET_PARAMS.includes(key)),
   );
   const source = { ...connection, params: publicParams, configured_secrets: [] };
   openEditor(source);
@@ -319,7 +341,8 @@ export function duplicateConnection(connection) {
   $('duplicate-connection').hidden = true;
   form().elements.name.value = splitGroup(duplicateName(connection.name)).name;
   fillSecretHints(null);
-  form().elements.auth.value = defaultAuth(connection.configured_secrets || []);
+  form().elements.auth.value = defaultAuth(
+    connection.configured_secrets || [], 'password', connection.params?.[KEY_PARAM]);
   applyAuth();
   updateNamePreview();
   form().elements.hostname.focus();
@@ -363,8 +386,11 @@ function splitAddress(text) {
   return true;
 }
 
-export function initEditor({ saved }) {
+export { selectKey };
+
+export function initEditor({ saved, manageKeys }) {
   onSaved = saved;
+  initEditorKeys({ manage: manageKeys });
   initEditorIdentity(() => editing, () => setExtraOpen(true));
   const optionsBox = $('protocol-options');
   renderOptions(optionsBox);

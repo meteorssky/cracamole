@@ -34,6 +34,7 @@ mod windows_ui {
     use crate::windows_store::{SaveError, WindowsStore};
     use cracamole_desktop::driver::{self, DriverError, Frame, Input};
     use cracamole_desktop::geometry::centered_image_point;
+    use cracamole_desktop::session::{uses_key_vault, KEY_VAULT_UNSUPPORTED};
     use cracamole_desktop::trust::{ProbeError, Probes};
     use cracamole_store::{credentials::Credentials, Draft, PublicConnection};
     use native_windows_gui as nwg;
@@ -2869,6 +2870,15 @@ mod windows_ui {
                     explanation.set_text("最近的連線已不存在，請從清單選擇其他連線。");
                     return;
                 }
+                // 在中斷目前工作階段或改變版面之前拒絕。
+                if runtime.block_on(store.list()).is_ok_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.id == id && uses_key_vault(&item.params))
+                }) {
+                    explanation.set_text(KEY_VAULT_UNSUPPORTED);
+                    return;
+                }
                 let previous_id = active
                     .borrow()
                     .as_ref()
@@ -4218,6 +4228,11 @@ mod windows_ui {
                     if let Err(error) = cracamole_store::validate(&draft) {
                         clear_draft_secrets(&mut draft);
                         explanation.set_text(error.message);
+                        return;
+                    }
+                    // 複製出的金鑰庫連線：不探測主機，也不嘗試連線。
+                    if uses_key_vault(&draft.params) {
+                        explanation.set_text(KEY_VAULT_UNSUPPORTED);
                         return;
                     }
                     if draft.protocol == "ssh" {

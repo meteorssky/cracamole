@@ -1,5 +1,5 @@
-//! Web 與桌面版共用的連線設定交換格式，不包含已保存的機密欄位。
-use crate::{validate, Connection, Draft, Invalid, PublicConnection};
+//! Web 與桌面版共用的連線設定交換格式，不包含已保存的機密欄位與金鑰庫引用。
+use crate::{keys::KEY_ID, validate, Connection, Draft, Invalid, PublicConnection};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -31,6 +31,8 @@ pub enum PortableError {
     UnsupportedVersion,
     InvalidCount,
     SecretField,
+    /// 匯入資料含金鑰庫引用（`key-id`）。
+    KeyReference,
     InvalidEntry(Invalid),
 }
 
@@ -42,6 +44,9 @@ fn checked(entry: Entry) -> Result<Draft, PortableError> {
     {
         return Err(PortableError::SecretField);
     }
+    if entry.params.contains_key(KEY_ID) {
+        return Err(PortableError::KeyReference);
+    }
     let draft = Draft {
         name: entry.name,
         protocol: entry.protocol,
@@ -51,7 +56,14 @@ fn checked(entry: Entry) -> Result<Draft, PortableError> {
     Ok(draft)
 }
 
-/// 將公開設定序列化；ID、機密與「已設定機密」的中繼資料不會輸出。
+/// 匯出前移除金鑰庫引用；它只在原資料目錄有意義。
+fn portable_params(params: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut params = params.clone();
+    params.remove(KEY_ID);
+    params
+}
+
+/// 將公開設定序列化；ID、金鑰庫引用、機密與「已設定機密」的中繼資料不會輸出。
 pub fn export(connections: &[PublicConnection]) -> Result<String, PortableError> {
     if connections.is_empty() || connections.len() > MAX_ENTRIES {
         return Err(PortableError::InvalidCount);
@@ -72,7 +84,7 @@ pub fn export(connections: &[PublicConnection]) -> Result<String, PortableError>
         let entry = Entry {
             name: connection.name.clone(),
             protocol: connection.protocol.clone(),
-            params: connection.params.clone(),
+            params: portable_params(&connection.params),
         };
         let draft = checked(entry)?;
         entries.push(Entry {
@@ -152,7 +164,7 @@ pub fn export_uris(connections: &[PublicConnection]) -> Result<String, PortableE
         let checked = checked(Entry {
             name: entry.name.clone(),
             protocol: entry.protocol.clone(),
-            params: entry.params.clone(),
+            params: portable_params(&entry.params),
         })?;
         let host = checked
             .params
@@ -475,5 +487,29 @@ mod tests {
         let mut forged = connection("ssh").public();
         forged.params.insert("password".into(), "secret".into());
         assert_eq!(export(&[forged]), Err(PortableError::SecretField));
+    }
+
+    #[test]
+    fn key_references_are_stripped_on_export_and_refused_on_import() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let mut entry = connection("ssh");
+        entry.params.remove("password");
+        entry.params.insert(KEY_ID.into(), id.into());
+        for text in [
+            export_connections(std::slice::from_ref(&entry)).unwrap(),
+            export(&[entry.public()]).unwrap(),
+            export_uris(&[entry.public()]).unwrap(),
+        ] {
+            assert!(!text.contains(KEY_ID));
+            assert!(!text.contains(id));
+            assert!(!import(&text).unwrap()[0].params.contains_key(KEY_ID));
+        }
+        let text = export_connections(&[entry]).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["connections"][0]["params"][KEY_ID] = id.into();
+        assert_eq!(
+            import(&value.to_string()).err(),
+            Some(PortableError::KeyReference)
+        );
     }
 }

@@ -405,3 +405,113 @@ fn ssh_k_05_key_with_surrounding_whitespace() {
         assert_eq!(k.public_key().key_data(), public.key_data());
     }
 }
+
+// ---------- SSH-K: inspect_private_key (fixed test-only keys) ----------
+
+mod inspect {
+    use proto_ssh::{inspect_private_key, InspectError};
+
+    const PASSPHRASE: &str = "fixture-passphrase-9f3a";
+    const ED25519: &str = include_str!("fixtures/ed25519");
+    const ED25519_ENCRYPTED: &str = include_str!("fixtures/ed25519_encrypted");
+    const RSA: &str = include_str!("fixtures/rsa");
+    const RSA_PKCS8: &str = include_str!("fixtures/rsa_pkcs8");
+    const ECDSA_ENCRYPTED: &str = include_str!("fixtures/ecdsa_encrypted");
+
+    /// Expected values come from `ssh-keygen -lf` on the matching public keys.
+    #[test]
+    fn ssh_k_06_algorithm_and_openssh_fingerprint() {
+        for (key, passphrase, algorithm, fingerprint) in [
+            (
+                ED25519,
+                None,
+                "ssh-ed25519",
+                "SHA256:UUsqOHmAtka8nB69of4MERG/IF8u1Q1SBKtkzFP4iYs",
+            ),
+            (
+                ED25519,
+                Some(""),
+                "ssh-ed25519",
+                "SHA256:UUsqOHmAtka8nB69of4MERG/IF8u1Q1SBKtkzFP4iYs",
+            ),
+            (
+                ED25519_ENCRYPTED,
+                Some(PASSPHRASE),
+                "ssh-ed25519",
+                "SHA256:kaYwD2xc5Ct/QnJSwxiWdwIA9IS+KxNsRP/yFt7LGwM",
+            ),
+            (
+                RSA,
+                None,
+                "ssh-rsa",
+                "SHA256:0E4NU5zx4247i30PoKyu41wVBHN+2rGJjtycTPDLvqo",
+            ),
+            (
+                RSA_PKCS8,
+                None,
+                "ssh-rsa",
+                "SHA256:bjpcG1Gv3WV1VoSTPDWUDkkHlaLWTbL12KEmTmrb4R0",
+            ),
+            (
+                ECDSA_ENCRYPTED,
+                Some(PASSPHRASE),
+                "ecdsa-sha2-nistp256",
+                "SHA256:gEhh8u1t7vgoOeOxLRf3ybGuYdb3nepvbOICMOeUC+8",
+            ),
+        ] {
+            let info = inspect_private_key(key, passphrase).unwrap();
+            assert_eq!(
+                (info.algorithm.as_str(), info.fingerprint.as_str()),
+                (algorithm, fingerprint)
+            );
+        }
+    }
+
+    #[test]
+    fn ssh_k_07_errors_are_distinct_and_content_free() {
+        let truncated = &ED25519[..ED25519.len() / 2];
+        for (key, passphrase, expected) in [
+            (ED25519_ENCRYPTED, None, InspectError::NeedsPassphrase),
+            (ED25519_ENCRYPTED, Some(""), InspectError::NeedsPassphrase),
+            (ECDSA_ENCRYPTED, None, InspectError::NeedsPassphrase),
+            (
+                ED25519_ENCRYPTED,
+                Some("nope-secret"),
+                InspectError::WrongPassphrase,
+            ),
+            (
+                ECDSA_ENCRYPTED,
+                Some("nope-secret"),
+                InspectError::WrongPassphrase,
+            ),
+            // An unencrypted PKCS#8 key cannot be opened with a passphrase,
+            // neither here nor at connect time.
+            (
+                RSA_PKCS8,
+                Some("nope-secret"),
+                InspectError::WrongPassphrase,
+            ),
+            ("", None, InspectError::InvalidFormat),
+            ("garbage-secret", None, InspectError::InvalidFormat),
+            (
+                "garbage-secret",
+                Some("nope-secret"),
+                InspectError::InvalidFormat,
+            ),
+            (truncated, None, InspectError::InvalidFormat),
+            (
+                "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+                None,
+                InspectError::InvalidFormat,
+            ),
+        ] {
+            let error = inspect_private_key(key, passphrase).unwrap_err();
+            assert_eq!(error, expected);
+            let text = format!("{error} {error:?}");
+            assert!(
+                !text.contains("secret") && !text.contains("BEGIN"),
+                "{text}"
+            );
+        }
+    }
+}

@@ -1,4 +1,11 @@
-use crate::{auth, ApiError, App};
+use crate::{
+    auth,
+    store::{
+        keys::{KeyStore, KEY_ID},
+        Connection,
+    },
+    ApiError, App,
+};
 use axum::{
     extract::{
         ws::{CloseFrame, Message, WebSocket},
@@ -13,7 +20,7 @@ use guac_session::{InstructionReader, SessionInput};
 use rtc::peer_connection::sdp::RTCSessionDescription;
 use serde::Deserialize;
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf},
     net::TcpStream,
@@ -106,6 +113,33 @@ impl Size {
     }
 }
 
+const KEY_MISSING: &str = "金鑰已不存在，請編輯連線重新選擇";
+
+/// The parameters to hand to the daemon for one tunnel: a `key-id` reference
+/// is replaced, in memory only, by the key's secrets and is never forwarded.
+/// The result holds secrets and must not be logged or put in error messages.
+async fn resolve_connect_params(
+    connection: &Connection,
+    keys: &KeyStore,
+) -> Result<BTreeMap<String, String>, &'static str> {
+    let mut params = connection.params.clone();
+    let Some(id) = params.remove(KEY_ID) else {
+        return Ok(params);
+    };
+    // Only SSH may receive a key, whatever a hand-edited file says.
+    if connection.protocol != "ssh" {
+        return Ok(params);
+    }
+    let key = keys.get_secret(&id).await.ok_or(KEY_MISSING)?;
+    params.remove("password");
+    params.remove("passphrase");
+    params.insert("private-key".into(), key.private_key().to_owned());
+    if let Some(passphrase) = key.passphrase() {
+        params.insert("passphrase".into(), passphrase.to_owned());
+    }
+    Ok(params)
+}
+
 pub async fn upgrade(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -135,6 +169,15 @@ pub async fn upgrade(
     } else {
         size
     };
+    let params = resolve_connect_params(&connection, &app.keys)
+        .await
+        .map_err(|message| {
+            tracing::warn!(
+                "web tunnel rejected: {} references a missing key",
+                connection.id
+            );
+            ApiError::new(StatusCode::CONFLICT, message)
+        })?;
     let permit = app
         .tunnels
         .clone()
@@ -163,7 +206,7 @@ pub async fn upgrade(
     // `media_tx` is moved into `connect` (consumed by `open_stream`).
     let backend = match tokio::time::timeout(
         Duration::from_secs(15),
-        connect(&app.backend, &connection, size, media_tx),
+        connect(&app.backend, &connection.protocol, params, size, media_tx),
     )
     .await
     {
@@ -379,7 +422,8 @@ type Backend = (
 );
 async fn connect(
     link: &crate::BackendLink,
-    connection: &crate::store::Connection,
+    protocol: &str,
+    mut params: BTreeMap<String, String>,
     size: Size,
     media: Option<tokio::sync::mpsc::Sender<bytes::Bytes>>,
 ) -> Result<Backend, String> {
@@ -387,7 +431,7 @@ async fn connect(
     let (read, mut write) = tokio::io::split(stream);
     let mut reader = InstructionReader::new(read);
     write
-        .write_all(&Instruction::new("select", [&connection.protocol]).encode())
+        .write_all(&Instruction::new("select", [protocol]).encode())
         .await
         .map_err(|e| e.to_string())?;
     let args = reader
@@ -431,7 +475,7 @@ async fn connect(
     values.extend(
         args.args[1..]
             .iter()
-            .map(|name| connection.params.get(name).cloned().unwrap_or_default()),
+            .map(|name| params.remove(name).unwrap_or_default()),
     );
     instructions.push(Instruction::new("connect", values));
     for instruction in instructions {
@@ -562,4 +606,106 @@ async fn bridge(
         .await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::keys::NewKey;
+
+    fn connection(protocol: &str, params: &[(&str, &str)]) -> Connection {
+        Connection {
+            id: "c".into(),
+            name: "n".into(),
+            protocol: protocol.into(),
+            params: params
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn key_reference_is_replaced_by_the_stored_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = KeyStore::open(dir.path().into()).await.unwrap();
+        let mut ids = Vec::new();
+        for passphrase in [Some("stored-pass".to_string()), None] {
+            let key = keys
+                .create(NewKey {
+                    name: format!("k{}", ids.len()),
+                    private_key: "stored-private".into(),
+                    passphrase,
+                    algorithm: "ssh-ed25519".into(),
+                    fingerprint: "SHA256:x".into(),
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            ids.push(key.id);
+        }
+
+        let params = resolve_connect_params(
+            &connection("ssh", &[("hostname", "h"), (KEY_ID, &ids[0])]),
+            &keys,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            params,
+            connection(
+                "ssh",
+                &[
+                    ("hostname", "h"),
+                    ("private-key", "stored-private"),
+                    ("passphrase", "stored-pass"),
+                ]
+            )
+            .params
+        );
+
+        // Inline leftovers from a hand-edited file never mix with the vault key.
+        let params = resolve_connect_params(
+            &connection(
+                "ssh",
+                &[(KEY_ID, &ids[1]), ("password", "p"), ("passphrase", "old")],
+            ),
+            &keys,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            params,
+            connection("ssh", &[("private-key", "stored-private")]).params
+        );
+
+        let params = resolve_connect_params(&connection("rdp", &[(KEY_ID, &ids[0])]), &keys)
+            .await
+            .unwrap();
+        assert!(params.is_empty());
+    }
+
+    #[tokio::test]
+    async fn inline_credentials_are_untouched_and_a_missing_key_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = KeyStore::open(dir.path().into()).await.unwrap();
+        let inline = connection(
+            "ssh",
+            &[
+                ("hostname", "h"),
+                ("password", "p"),
+                ("private-key", "k"),
+                ("passphrase", "pp"),
+            ],
+        );
+        assert_eq!(
+            resolve_connect_params(&inline, &keys).await.unwrap(),
+            inline.params
+        );
+        let missing = connection("ssh", &[(KEY_ID, "00000000-0000-4000-8000-000000000000")]);
+        assert_eq!(
+            resolve_connect_params(&missing, &keys).await.unwrap_err(),
+            KEY_MISSING
+        );
+    }
 }
