@@ -12,6 +12,8 @@ async function openSimulated(page, name) {
   const timers = [];
   await page.routeWebSocket(/\/tunnel\?/, socket => {
     link.opened += 1;
+    const query = new URL(socket.url()).searchParams;
+    link.size = { width: Number(query.get('width')), height: Number(query.get('height')) };
     let timestamp = 1;
     const sync = () => {
       const text = String(++timestamp);
@@ -19,6 +21,8 @@ async function openSimulated(page, name) {
     };
     socket.onMessage(message => {
       if (link.echo && String(message).startsWith('0.,4.ping,')) socket.send(message);
+      const size = /^4\.size,\d+\.(\d+),\d+\.(\d+);/.exec(String(message));
+      if (size) link.size = { width: Number(size[1]), height: Number(size[2]) };
     });
     socket.send('0.,4.mock;');
     socket.send('4.size,1.0,3.640,3.480;');
@@ -77,6 +81,33 @@ test('ui: a stalled picture is reported, clears by itself, and can be reconnecte
     await expect.poll(() => link.opened).toBe(2);
     await expect(page.locator('#terminal-status')).toHaveText('已連線');
     await expect(warning).toHaveText('', { useInnerText: true });
+  } finally {
+    await link.close();
+  }
+});
+
+test('ui: the status bar never covers the remote screen', async ({ page }) => {
+  const link = await openSimulated(page, '狀態列測試');
+  try {
+    const banner = page.locator('#insecure-banner');
+    const check = async () => {
+      const box = await page.locator('.terminal-pane').boundingBox();
+      const bar = await page.locator('#statusbar').boundingBox();
+      expect(box.y + box.height).toBeLessThanOrEqual(bar.y);
+      // The remote gets whole pixels; the layout may be fractional.
+      expect(link.size, 'the remote is asked for the visible area').toEqual({ width: 1280, height: Math.round(box.height) });
+    };
+    await check();
+    // The plain-HTTP warning takes space at the top; the bottom must stay visible.
+    await banner.evaluate(node => { node.hidden = false; });
+    await expect.poll(() => link.size.height).toBeLessThan(864);
+    await check();
+    await banner.evaluate(node => { node.hidden = true; });
+    await menuClick(page, '#collapse-chrome');
+    await expect.poll(() => link.size).toEqual({ width: 1280, height: 900 });
+    await page.getByRole('button', { name: '展開選單', exact: true }).click();
+    await expect.poll(() => link.size.height).toBe(864);
+    await check();
   } finally {
     await link.close();
   }
