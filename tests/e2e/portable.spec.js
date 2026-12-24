@@ -166,6 +166,13 @@ test('pasting again invalidates the previous reviewed import', async ({ page, re
 test('export search and paging retain selections and replace them only on request', async ({ page, request }) => {
   await ready(request);
   await login(page);
+  // The workspace appears before its first connection list arrives; injecting earlier would be
+  // overwritten by that load.
+  await expect.poll(() => page.evaluate(async () => {
+    const { state } = await import(new URL('./state.js', document.querySelector('script[type="module"]').src));
+    const list = await (await fetch('api/connections')).json();
+    return state.get('connections').length === list.length;
+  })).toBe(true);
   await page.evaluate(async () => {
     const { state } = await import(new URL('./state.js', document.querySelector('script[type="module"]').src));
     state.set('connections', Array.from({ length: 103 }, (_, index) => ({

@@ -542,7 +542,10 @@ async fn ts_16_idle_session_sends_sync_without_repainting() {
 /// A flush only carries a `sync` when the previous one is at least
 /// `SYNC_INTERVAL` (100 ms) old. Six bursts 30 ms apart in simulated time
 /// paint six frames, but the cadence admits a single sync (at the 120 ms
-/// flush), where the old per-frame loop sent six. The SimClient handshake
+/// flush), where the old per-frame loop sent six. The frame painted at 150 ms
+/// is then committed by a trailing sync one cadence later: the client draws
+/// only on `sync`, so the end of a burst must not wait for the 5 s heartbeat.
+/// The SimClient handshake
 /// announces `image/jpeg`, so this also pins that terminal text stays
 /// lossless PNG even when the client would accept JPEG. Paused time makes
 /// the schedule exact instead of jitter-dependent.
@@ -562,9 +565,11 @@ async fn ts_17_sync_rides_a_cadence_not_every_frame() {
     // Drain for ~400 ms of simulated time (well inside the 5 s heartbeat).
     let mut syncs = 0;
     let mut imgs = 0;
+    let mut last = String::new();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(400);
     while tokio::time::Instant::now() < deadline {
         if let Some(i) = r.client.recv_within(Duration::from_millis(20)).await {
+            last = i.opcode.clone();
             if i.opcode == "sync" {
                 syncs += 1;
                 r.client
@@ -585,7 +590,11 @@ async fn ts_17_sync_rides_a_cadence_not_every_frame() {
         "six bursts must paint more frames than they sync: {imgs} imgs"
     );
     assert_eq!(
-        syncs, 1,
-        "six painted frames 30 ms apart share the 100 ms cadence: one sync (at the 120 ms flush), not six"
+        syncs, 2,
+        "six painted frames 30 ms apart share the 100 ms cadence: one sync at the 120 ms flush and one trailing sync, not six"
+    );
+    assert_eq!(
+        last, "sync",
+        "the last painted frame must be committed by a sync"
     );
 }

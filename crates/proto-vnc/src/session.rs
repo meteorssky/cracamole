@@ -21,11 +21,11 @@ use base64::Engine as _;
 use bytes::Bytes;
 use guac_protocol::Instruction;
 use guac_session::{
-    connect_tcp, FramePacer, InputEvent, SessionCtx, SessionError, SessionTx, Status, LAG_GIVE_UP,
-    SYNC_INFLIGHT_LIMIT, SYNC_INTERVAL,
+    connect_tcp, sync_and_check_lag, FramePacer, InputEvent, SessionCtx, SessionError, SessionTx,
+    Status, SYNC_INTERVAL,
 };
 use proto_media::VideoPipeline;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -36,6 +36,17 @@ use tokio::time::Instant;
 /// even while the desktop is static.
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// State shared between the session loop and the server reader.
+struct Shared {
+    /// Current desktop size, [`pack`]ed, for scaling pointer events.
+    size: AtomicU64,
+    /// Set while frames went out after the last `sync`. The client draws only on `sync`, and the
+    /// server reader blocks in a read that must not be interrupted mid-message, so the session loop
+    /// sends the trailing sync for the last frames of a burst instead of leaving them to the idle
+    /// heartbeat.
+    unsynced: AtomicBool,
+}
 
 fn pack(size: (u32, u32)) -> u64 {
     (u64::from(size.0) << 32) | u64::from(size.1)
@@ -82,7 +93,10 @@ where
     // Only take the lossy JPEG path when the client announced image/jpeg in
     // its handshake; everything else stays lossless PNG.
     screen.set_jpeg_enabled(ctx.tx.caps().supports_jpeg());
-    let size = Arc::new(AtomicU64::new(pack(screen.size())));
+    let shared = Arc::new(Shared {
+        size: AtomicU64::new(pack(screen.size())),
+        unsynced: AtomicBool::new(false),
+    });
 
     let mut hello = messages::set_pixel_format(&settings.format);
     hello.extend(messages::set_encodings());
@@ -96,12 +110,14 @@ where
         screen,
         ctx.tx.clone(),
         out_tx,
-        size.clone(),
+        shared.clone(),
         settings.clone(),
     );
     tokio::pin!(server);
     let mut heartbeat = tokio::time::interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut trailer = tokio::time::interval(SYNC_INTERVAL);
+    trailer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
@@ -116,7 +132,7 @@ where
                         messages::key_event(keysym, pressed)
                     }
                     InputEvent::Mouse { x, y, mask } if !settings.read_only => {
-                        messages::pointer_event(mask, x, y, unpack(size.load(Ordering::Relaxed)))
+                        messages::pointer_event(mask, x, y, unpack(shared.size.load(Ordering::Relaxed)))
                     }
                     InputEvent::Clipboard(text)
                         if !settings.read_only && !settings.disable_paste =>
@@ -129,6 +145,11 @@ where
                 write(&mut wr, &message).await?;
             }
             _ = heartbeat.tick() => ctx.tx.sync().await?,
+            _ = trailer.tick() => {
+                if shared.unsynced.swap(false, Ordering::AcqRel) {
+                    ctx.tx.sync().await?;
+                }
+            }
         }
     }
 }
@@ -156,7 +177,7 @@ async fn server_loop<R: AsyncRead + Unpin>(
     mut screen: Screen,
     tx: SessionTx,
     out: mpsc::Sender<Vec<u8>>,
-    size: Arc<AtomicU64>,
+    shared: Arc<Shared>,
     settings: VncSettings,
 ) -> Result<(), SessionError> {
     // Phase 3 (D-15): the client negotiated the `webrtc` capability AND the
@@ -204,32 +225,19 @@ async fn server_loop<R: AsyncRead + Unpin>(
                     }
                     if tx.flush_display(&mut screen.display).await? {
                         last_flush = Some(Instant::now());
+                        shared.unsynced.store(true, Ordering::Release);
                         // Sync on a cadence instead of every frame: the frames in
                         // between stay in flight, so only the sync pays the ack round
                         // trip. The lag valve rides the same cadence.
                         if last_sync.is_none_or(|t| t.elapsed() >= SYNC_INTERVAL) {
-                            tx.sync().await?;
+                            shared.unsynced.store(false, Ordering::Release);
+                            sync_and_check_lag(&tx, &mut pacer).await?;
                             last_sync = Some(Instant::now());
-                            // The lag valve's outcome is the pacer's congestion
-                            // signal: waiting means the client is falling behind,
-                            // so the flush spacing grows; clear checks shrink it
-                            // back. If the session is already tearing down
-                            // (client gone), wait_lag errors — treat that as
-                            // congested; the outer loop's cancelled branch ends
-                            // the session on the next iteration either way.
-                            let waited = tokio::select! {
-                                r = tx.wait_lag(SYNC_INFLIGHT_LIMIT) => r.unwrap_or(true),
-                                _ = tokio::time::sleep(LAG_GIVE_UP) => {
-                                    tracing::warn!("client did not acknowledge frames for {LAG_GIVE_UP:?}; continuing");
-                                    true
-                                }
-                            };
-                            pacer.note_lag_check(waited);
                         }
                     }
                 }
                 let (w, h) = screen.size();
-                size.store(pack((w, h)), Ordering::Relaxed);
+                shared.size.store(pack((w, h)), Ordering::Relaxed);
                 // After a resize the server has nothing queued for the new geometry: ask for all of it.
                 out.send(messages::update_request(!resized, w, h))
                     .await

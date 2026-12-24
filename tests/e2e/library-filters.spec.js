@@ -214,6 +214,8 @@ test('group header and actions remain available while scrolling its hosts', asyn
   const drawer = page.locator('#library-scroll');
   const summary = page.getByText(group + '（18）', { exact: true });
   const add = page.getByRole('button', { name: '新增至群組 ' + group });
+  // The search filters the list asynchronously; the group must be rendered before scrolling to it.
+  await expect(summary).toBeVisible();
   await drawer.evaluate((element, groupName) => {
     const title = [...element.querySelectorAll('.conn-group__title')]
       .find(item => item.textContent.startsWith(groupName + '（'));

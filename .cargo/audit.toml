@@ -1,0 +1,23 @@
+# cargo-audit 設定（CI 的 audit job 在 repo 根目錄執行，兩份 lockfile 皆套用）。
+# 每一筆忽略都要寫明理由、影響範圍與解除條件；不可為了讓 CI 變綠而新增無理由的忽略。
+
+[advisories]
+ignore = [
+    # RUSTSEC-2023-0071：rsa 0.10.0-rc.18 的 Marvin 時序側通道（RSA 私鑰運算非常數時間）。
+    #
+    # 為何暫不升級（2026-12-24 決定）：修正版 rsa 0.10.0 需 russh 0.67 與 ironrdp 0.14。
+    # ironrdp-pdu 0.12 在 RDP 授權交換新增「伺服器專有憑證模數至少 512 位元」檢查，
+    # xrdp 授權請求內建的憑證不符合，對 xrdp 的 RDP 連線會在 ClientNewLicenseRequest
+    # 中止（e2e 的 xrdp 測試全數失敗）。russh 與 ironrdp 需要的 rsa 落在同一個 0.10
+    # 相容範圍，Cargo 只能擇一，無法只升級 SSH 端。
+    #
+    # 影響範圍：私鑰運算只發生在 SSH 以使用者提供的 RSA 私鑰做公鑰驗證時（每次登入簽章
+    # 一次，對象是已核對主機金鑰的伺服器）；RDP 的 NLA 走 NTLM，不使用 RSA 私鑰。
+    # 利用需攻擊者能精確量測大量私鑰運算時間，本專案未重現金鑰恢復；仍屬殘餘風險，
+    # 建議高敏感環境優先使用 Ed25519／ECDSA 私鑰。
+    #
+    # 解除條件：IronRDP 發布可與 xrdp 授權交換相容、且依賴 rsa >= 0.10.0 的版本後，
+    # 升級 russh（>= 0.67，注意明確啟用原本內建的演算法 feature）與 ironrdp，
+    # 跑過 xrdp e2e 後移除本筆。
+    "RUSTSEC-2023-0071",
+]
