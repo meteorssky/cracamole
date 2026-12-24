@@ -6,6 +6,8 @@ import { createSession, loadGuacamole } from '../session/guac.js';
 import { CTRL_ALT_DEL, KEYS } from '../session/keys.js';
 import { resolveWebrtcEnabled } from '../session/webrtc-gate.js';
 import { state as appState } from '../state.js';
+import { refreshKeys } from '../keystore.js';
+import { KEY_PARAM, keyProblem } from '../util/keys.js';
 import { toast } from '../ui/toast.js';
 import { confirmAction } from '../ui/dialog.js';
 import { hideStats, initStats, refreshStats } from './stats.js';
@@ -326,6 +328,7 @@ async function start(connection, { webrtc } = {}) {
   };
   sessions.set(connection.id, record);
   show(record);
+  if (!await checkKey(record)) return;
   try {
     await loadGuacamole();
   } catch {
@@ -372,6 +375,32 @@ async function start(connection, { webrtc } = {}) {
   });
   if (current !== record) return;
   if (window.matchMedia('(pointer: coarse)').matches) setKeybarVisible(true);
+}
+
+// 瀏覽器讀不到 WebSocket 升級失敗的內容，因此開隧道前先確認引用的金鑰還在。
+// 回傳 false 表示不得開啟（已顯示原因，或這個工作階段已被取代）。
+async function checkKey(record) {
+  const { id } = record.connection;
+  // 伺服器依保存的設定開隧道，所以核對最新的那一份，而不是開啟時手上的物件。
+  const latest = (appState.get('connections') || []).find(item => item.id === id);
+  if (latest) record.connection = latest;
+  const keyId = record.connection.params[KEY_PARAM];
+  if (!keyId) return true;
+  const problem = keyProblem(await refreshKeys(), keyId);
+  if (sessions.get(id) !== record) return false;
+  if (!problem) return true;
+  if (current !== record) {
+    drop(record);
+    toast('「' + record.connection.name + '」：' + problem.status);
+    return false;
+  }
+  record.state = 'closed';
+  setControls(false);
+  setStatus(problem.status, 'error');
+  showOverlay({
+    title: problem.title, detail: problem.detail, tone: 'error', canRetry: true, canEdit: true,
+  });
+  return false;
 }
 
 // WebRTC negotiation failed: reopen the same connection on the classic display

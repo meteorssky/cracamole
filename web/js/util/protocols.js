@@ -83,6 +83,7 @@ export function endpoint(connection) {
 // ---- Editor prefill decisions: pure functions, no DOM. Secrets never pass through here. ----
 
 export const EDITOR_MEMORY_KEY = 'cracamole.editor.v1';
+const authChoice = auth => (auth === 'key' || auth === 'vault' ? auth : 'password');
 const emptyMemory = () => ({ protocol: '', users: {}, auth: 'password' });
 
 function browserStorage() {
@@ -102,7 +103,7 @@ export function readEditorMemory(storage = browserStorage()) {
     return {
       protocol: typeof data?.protocol === 'string' ? data.protocol : '',
       users: Object.fromEntries(users),
-      auth: data?.auth === 'key' ? 'key' : 'password',
+      auth: authChoice(data?.auth),
     };
   } catch {
     return emptyMemory(); // unavailable storage or damaged JSON
@@ -114,7 +115,7 @@ export function rememberEditor({ protocol, username, auth }, storage = browserSt
   const memory = readEditorMemory(storage);
   memory.protocol = protocol;
   memory.users = { ...memory.users, [protocol]: username };
-  if (protocol === 'ssh') memory.auth = auth === 'key' ? 'key' : 'password';
+  if (protocol === 'ssh') memory.auth = authChoice(auth);
   try {
     storage.setItem(EDITOR_MEMORY_KEY, JSON.stringify(memory));
     return true;
@@ -139,13 +140,18 @@ export function effectiveName(name, hostname, group = '') {
   return Array.from(hostname.trim()).slice(0, Math.max(room, 0)).join('').trim();
 }
 
-/** `configured` is the saved connection's configured_secrets, or null for a new connection. */
-export function defaultAuth(configured, remembered = 'password') {
+/**
+ * `configured` is the saved connection's configured_secrets, or null for a new connection;
+ * `keyId` is its key vault reference.
+ */
+export function defaultAuth(configured, remembered = 'password', keyId = '') {
+  if (keyId) return 'vault';
   if (configured) return configured.includes('private-key') ? 'key' : 'password';
-  return remembered === 'key' ? 'key' : 'password';
+  return authChoice(remembered);
 }
 
 export function otherAuthSaved(configured, auth) {
+  if (auth === 'vault') return configured.length > 0;
   return auth === 'key'
     ? configured.includes('password')
     : configured.includes('private-key') || configured.includes('passphrase');

@@ -5,10 +5,12 @@ import { allProtocols, loadProtocols } from './util/protocols.js';
 import { initTheme } from './util/theme.js';
 import { confirmAction, openDialog } from './ui/dialog.js';
 import { toast } from './ui/toast.js';
+import { clearKeys, refreshKeys } from './keystore.js';
 import { initDrawer, setDrawerOpen } from './views/drawer.js';
-import { duplicateConnection, openEditor, openGroupEditor, openQuickEditor, initEditor } from './views/editor.js';
+import { closeKeys, initKeys, openKeys } from './views/keys.js';
+import { duplicateConnection, openEditor, openGroupEditor, openQuickEditor, initEditor, selectKey } from './views/editor.js';
 import { clearPortable, initPortable, openPortableExport } from './views/portable.js';
-import { initLibrary, renameGroupState, setActive, setConnections, setSessionStatus } from './views/library.js';
+import { initLibrary, renameGroupState, renderLibrary, setActive, setConnections, setSessionStatus } from './views/library.js';
 import { hideLogin, initLogin, showLogin } from './views/login.js';
 import { initLogs, openLogs } from './views/logs.js';
 import { closeAllSessions, discardSession, initStage, openSession, showEmptyGuidance } from './views/stage.js';
@@ -67,12 +69,15 @@ async function enterWorkspace() {
   } catch (error) {
     toast(error instanceof ApiError ? error.message : '無法載入協定清單，請重新整理頁面。');
   }
+  refreshKeys(); // 卡片上的金鑰名稱；失敗不擋住工作區
   await refreshConnections();
 }
 
 function leaveWorkspace(notice) {
   state.set('loggedIn', false);
   clearPortable();
+  closeKeys();
+  clearKeys();
   if ($('rename-group-dialog').open) $('rename-group-dialog').close();
   closeAllSessions();
   setConnections([]);
@@ -166,9 +171,22 @@ async function boot() {
   });
   initDrawer();
   initLogin({ onLoggedIn: enterWorkspace });
+  initKeys({
+    created: id => {
+      if ($('connection-editor').open) selectKey(id);
+    },
+    // 金鑰增刪改後，卡片上的名稱由 state 事件更新；這裡只需重讀連線。
+    changed: () => refreshConnections().catch(error => {
+      toast(error instanceof ApiError ? error.message : '無法重新載入連線。');
+    }),
+  });
+  state.on('keys', () => renderLibrary());
+  $('open-keys').addEventListener('click', () => openKeys());
   initEditor({
+    manageKeys: openKeys,
     saved: async (savedConn, options = {}) => {
       await refreshConnections();
+      refreshKeys(); // 使用數已改變
       if (options.connect && savedConn) openSession(savedConn);
     },
   });

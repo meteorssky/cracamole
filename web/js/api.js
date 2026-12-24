@@ -3,11 +3,12 @@ const TIMEOUT_MS = 15000;
 let onUnauthorized = () => {};
 
 export class ApiError extends Error {
-  constructor({ status, message, field = null }) {
+  constructor({ status, message, field = null, usedBy = null }) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.field = field;
+    this.usedBy = usedBy;
   }
 }
 
@@ -46,6 +47,7 @@ export async function api(path, { method = 'GET', body } = {}) {
       status: response.status,
       message: payload.error || '操作失敗，請稍後再試一次。',
       field: payload.field || null,
+      usedBy: Array.isArray(payload.used_by) ? payload.used_by : null,
     });
     if (response.status === 401 && path !== '/login') onUnauthorized(error);
     throw error;
