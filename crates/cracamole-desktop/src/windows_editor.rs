@@ -1,4 +1,5 @@
 //! 原生連線編輯表單；既有機密不會載入控制項。
+use cracamole_desktop::session::{uses_key_vault, KEY_VAULT_EDIT_UNSUPPORTED};
 use cracamole_store::{Draft, PublicConnection};
 use native_windows_gui as nwg;
 use std::{
@@ -856,7 +857,16 @@ impl Editor {
                 );
             }
         }
-        if self.clear.check_state() == nwg::CheckBoxState::Checked {
+        let clear = self.clear.check_state() == nwg::CheckBoxState::Checked;
+        if uses_key_vault(&params) {
+            // 金鑰庫與內嵌機密互斥（空字串也算），因此一律不送機密欄位。
+            let typed = [&self.password, &self.key_path, &self.passphrase]
+                .iter()
+                .any(|field| !Zeroizing::new(field.text()).is_empty());
+            if typed && !clear {
+                return Err(KEY_VAULT_EDIT_UNSUPPORTED);
+            }
+        } else if clear {
             if let Some(plugin) = guacd::Registry::builtin().get(&protocol) {
                 for key in ["password", "private-key", "passphrase"] {
                     if plugin.arg_names().contains(&key) {
@@ -1107,6 +1117,94 @@ mod tests {
         editor.hostname.set_text("other.example");
         let (_, changed) = editor.draft().unwrap();
         assert!(!changed.params.contains_key("host-key"));
+    }
+
+    #[tokio::test]
+    async fn key_vault_reference_survives_editing_without_sending_secrets() {
+        use cracamole_store::{
+            keys::{KeyStore, NewKey, KEY_ID},
+            Store,
+        };
+        native_windows_gui::init().unwrap();
+        let mut window = native_windows_gui::Window::default();
+        native_windows_gui::Window::builder()
+            .size((640, 600))
+            .flags(native_windows_gui::WindowFlags::WINDOW)
+            .build(&mut window)
+            .unwrap();
+        let editor = Editor::new(&window).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let key = KeyStore::open(directory.path().into())
+            .await
+            .unwrap()
+            .create(NewKey {
+                name: "fixture".into(),
+                private_key: "fixture-key".into(),
+                passphrase: None,
+                algorithm: "ssh-ed25519".into(),
+                fingerprint: "SHA256:fixture".into(),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let store = Store::open(directory.path().into()).await.unwrap();
+        let saved = store
+            .save(
+                None,
+                cracamole_store::Draft {
+                    name: "vault".into(),
+                    protocol: "ssh".into(),
+                    params: BTreeMap::from([
+                        ("hostname".into(), "example.test".into()),
+                        ("port".into(), "22".into()),
+                        (KEY_ID.into(), key.id.clone()),
+                    ]),
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let check = |draft: &cracamole_store::Draft| {
+            assert_eq!(draft.params[KEY_ID], key.id);
+            for secret in ["password", "private-key", "passphrase"] {
+                assert!(!draft.params.contains_key(secret), "{secret}");
+            }
+        };
+
+        editor.begin(Some(store.list().await.remove(0)));
+        editor.hostname.set_text("moved.example.test");
+        let (id, draft) = editor.draft().unwrap();
+        check(&draft);
+        assert!(store.save(id.as_deref(), draft).await.unwrap().is_some());
+        assert_eq!(store.get(&saved.id).await.unwrap().params[KEY_ID], key.id);
+
+        // 「清除已儲存機密」不可送出空字串。
+        editor.begin(Some(store.list().await.remove(0)));
+        editor
+            .clear
+            .set_check_state(native_windows_gui::CheckBoxState::Checked);
+        let (id, draft) = editor.draft().unwrap();
+        check(&draft);
+        assert!(store.save(id.as_deref(), draft).await.unwrap().is_some());
+
+        for field in [&editor.password, &editor.key_path, &editor.passphrase] {
+            editor.begin(Some(store.list().await.remove(0)));
+            field.set_text("typed");
+            assert_eq!(
+                editor.draft().err(),
+                Some(super::KEY_VAULT_EDIT_UNSUPPORTED)
+            );
+        }
+
+        // 複製保留引用；改用其他協定則不沿用。
+        editor.begin_duplicate(store.list().await.remove(0));
+        let (id, draft) = editor.draft().unwrap();
+        assert!(id.is_none());
+        check(&draft);
+        editor.begin(Some(store.list().await.remove(0)));
+        editor.protocol.set_selection_string("telnet");
+        let (_, draft) = editor.draft().unwrap();
+        assert!(!draft.params.contains_key(KEY_ID));
     }
 
     #[test]
