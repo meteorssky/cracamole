@@ -179,6 +179,12 @@ pub async fn run_rdp(mut ctx: SessionCtx, settings: RdpSettings) -> Result<(), S
                     }
                     continue;
                 }
+                if event == InputEvent::Refresh {
+                    // Resend what is already decoded; nothing is asked of the server.
+                    display.mark_all_dirty();
+                    dirty = true;
+                    continue;
+                }
                 if settings.read_only {
                     continue;
                 }
@@ -596,7 +602,7 @@ fn operations_for(event: InputEvent, buttons: &mut u32, shift_down: bool) -> Vec
             *buttons = mask;
             ops
         }
-        InputEvent::Resize { .. } | InputEvent::Clipboard(_) => vec![],
+        InputEvent::Resize { .. } | InputEvent::Clipboard(_) | InputEvent::Refresh => vec![],
     }
 }
 
@@ -628,6 +634,22 @@ mod tests {
             right,
             bottom,
         }
+    }
+
+    #[test]
+    fn a_full_refresh_resends_the_whole_decoded_desktop() {
+        let src = source(32, 8);
+        let mut display = Display::new(32, 8);
+        paint(&mut display, &src, 32, 8, &mut vec![rect(0, 0, 31, 7)]);
+        display.flush();
+        assert!(!display.is_dirty());
+        display.mark_all_dirty();
+        display.mark_all_dirty();
+        assert_eq!(
+            display.dirty_bands(),
+            [guac_display::Rect::new(0, 0, 32, 8)]
+        );
+        assert_eq!(display.framebuffer(), src);
     }
 
     #[test]

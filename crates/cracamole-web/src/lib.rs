@@ -5,6 +5,7 @@ mod auth;
 /// Startup environment parsing (the WebRTC switch and TURN relay); see
 /// [`WebRtcConfig`].
 mod config;
+mod diag;
 /// `/api/keys`: the SSH private key vault.
 mod keys;
 /// Phase 3 Stage 0d: the daemon→browser H.264 media path (registry, entry and

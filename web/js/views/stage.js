@@ -75,6 +75,9 @@ function pasteFromPanel() {
   }
 }
 
+// Waits before each automatic attempt to reopen a session lost to a suspended page.
+const RECOVERY_DELAYS = [0, 3000, 8000];
+
 function showOverlay({
   connecting = false, title, detail = '', tone = 'neutral',
   canRetry = false, canEdit = false, canTrust = false, identity = null,
@@ -143,6 +146,10 @@ function onSessionState(record, state, info) {
     return;
   }
   if (state === 'connected') {
+    if (record.recovery) {
+      record.recovery = 0;
+      toast('連線曾因分頁暫停而中斷，已自動重新連線');
+    }
     hideOverlay();
     setStatus('已連線', 'connected');
     setControls(true);
@@ -162,6 +169,15 @@ function onSessionState(record, state, info) {
   }
   setStatus(info.status, info.tone === 'error' ? 'error' : 'closed');
   showOverlay(explainMissingCredentials(connection, info));
+  if (info.reason === 'suspended') {
+    recover(record, RECOVERY_DELAYS.length);
+    return;
+  }
+  // Right after waking the network may not be back yet; anything else needs a person.
+  if (record.recovery > 1 && (info.reason === 'network' || info.reason === 'timeout' || info.reason === 'not-found')) {
+    recover(record, record.recovery - 1);
+    return;
+  }
   if (
     info.reason === 'upstream' &&
     (identityKind(connection.protocol) === 'host-key' ||
@@ -297,7 +313,7 @@ function show(record) {
   onSessionState(record, record.state);
 }
 
-export async function openSession(connection, { webrtc } = {}) {
+export async function openSession(connection, { webrtc, recovery } = {}) {
   const existing = sessions.get(connection.id);
   if (current && current === existing && current.state === 'connected') {
     setDrawerOpen(false);
@@ -332,16 +348,17 @@ export async function openSession(connection, { webrtc } = {}) {
   }
   detach();
   if (sessions.has(connection.id)) destroy(sessions.get(connection.id));
-  await start(connection, { webrtc });
+  await start(connection, { webrtc, recovery });
 }
 
-async function start(connection, { webrtc } = {}) {
+async function start(connection, { webrtc, recovery = 0 } = {}) {
   const pane = el('div', { class: 'terminal-pane', tabindex: '-1' });
   $('terminal').append(pane);
   const record = {
     connection, session: null, pane, attempt: ++attempts, identity: null, state: 'connecting',
     clipboard: '', modifiers: { ctrl: false, alt: false }, shownAt: 0,
     health: null,
+    recovery, // automatic attempts left, this one included; 0: opened by a person
   };
   sessions.set(connection.id, record);
   show(record);
@@ -407,7 +424,8 @@ async function checkKey(record) {
   if (latest) record.connection = latest;
   const keyId = record.connection.params[KEY_PARAM];
   if (!keyId) return true;
-  const problem = keyProblem(await refreshKeys(), keyId);
+  const keys = await refreshKeys();
+  const problem = keyProblem(keys, keyId);
   if (sessions.get(id) !== record) return false;
   if (!problem) return true;
   if (current !== record) {
@@ -421,6 +439,8 @@ async function checkKey(record) {
   showOverlay({
     title: problem.title, detail: problem.detail, tone: 'error', canRetry: true, canEdit: true,
   });
+  // 剛從睡眠醒來時網路可能還沒恢復；讀不到清單不代表金鑰有問題。
+  if (!keys && record.recovery > 1) recover(record, record.recovery - 1);
   return false;
 }
 
@@ -431,16 +451,31 @@ function retryWithoutWebrtc(record) {
   const wasCurrent = current === record;
   if (current === record) current = null;
   destroy(record);
-  if (wasCurrent) openSession(record.connection, { webrtc: false });
+  if (wasCurrent) openSession(record.connection, { webrtc: false, recovery: record.recovery });
 }
 
 // Same host, fresh connection: the way out of a session that is up but no longer usable.
-function reconnect() {
+function reconnect({ recovery = 0 } = {}) {
   if (!current) return;
   const record = current;
   current = null;
   destroy(record);
-  openSession(record.connection);
+  openSession(record.connection, { recovery });
+}
+
+// Reopen a session that ended because the page was suspended, as soon as someone is looking: a
+// hidden tab would only be suspended again. `left` counts the attempts still allowed. The overlay
+// stays usable meanwhile; whatever the person chooses there wins.
+function recover(record, left) {
+  const go = () => {
+    if (current !== record || record.state !== 'closed') return;
+    if (document.hidden) {
+      document.addEventListener('visibilitychange', go, { once: true });
+      return;
+    }
+    reconnect({ recovery: left });
+  };
+  setTimeout(go, RECOVERY_DELAYS[RECOVERY_DELAYS.length - left]);
 }
 
 export function closeSession({ fromHistory = false } = {}) {
@@ -556,7 +591,7 @@ export function initStage(callbacks) {
   $('back-to-menu').addEventListener('click', () => leaveSession());
   $('pill-back').addEventListener('click', () => leaveSession());
   initStats(() => current);
-  initHealth(reconnect);
+  initHealth(() => reconnect());
   initSysinfo(() => current);
   $('toggle-keybar').addEventListener('click', () => setKeybarVisible($('keybar').hidden));
   $('send-cad').addEventListener('click', () => current?.session?.sendCombo(CTRL_ALT_DEL));

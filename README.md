@@ -203,6 +203,15 @@ WebRTC 媒體路徑（RDP／VNC 的 H.264）預設停用，設 `CRACAMOLE_WEBRTC
 - **驗收狀態**：自動化測試涵蓋本機 Telnet／SSH／RDP fixture 與最小 RFB 伺服器；實機可見畫面、實體輸入、輸入法、高 DPI 與真實 Windows／xrdp 服務**尚待驗收**。
 - 設計準則詳見 [`web/GUIDELINES.md`](web/GUIDELINES.md) §5.1、§11、§12。
 
+## 畫面停滯的復原與診斷
+
+瀏覽器可經既有的 tunnel 送出兩個 cracamole 自有指令（非 Guacamole 標準）：
+
+- `refresh`（無參數）：把目前已解碼的整個畫面重送一次，唯讀連線也可使用；不向遠端主機要求任何資料。
+- `diag,<kind>,<hidden 0|1>,<a>,<b>`：瀏覽器端顯示狀態，僅由 `cracamole-web` 寫入伺服器紀錄，不轉給工作階段。`kind` 為 `decode-failed`／`decode-timeout`（a＝累計次數、b＝圖片位元組數）、`draw-failed`（a＝累計次數）、`stalled`／`recovered`（a＝毫秒、b＝未完成解碼數）、`hidden`／`visible`／`frozen`／`resumed`（a＝距上次變化毫秒）。每條連線每分鐘最多記 30 筆，其餘只計數；格式不符者忽略。
+
+瀏覽器超過 10 秒未回應畫格時，伺服器記一次 `client did not acknowledge frames for …`，持續停滯時每 5 分鐘再記一次，收到回應並追上進度後記一次恢復與停滯總時間。協定外掛暫時不收輸入時，伺服器仍會讀取 `sync` 與 `disconnect`；暫存的輸入有上限，只合併連續的滑鼠移動。
+
 ## SSH 主機系統資訊
 
 選用功能，僅支援 Linux SSH 主機，**預設關閉**。在連線編輯的「SSH 連線選項」勾選「顯示主機資訊（僅 Linux）」（參數 `enable-system-info=true`），連線後從「更多」選單的「主機資訊」開啟面板；面板開啟時，伺服器會在同一條 SSH 連線上另開一個 exec 通道取樣，關閉面板即關閉通道。Windows 桌面版不提供此功能。

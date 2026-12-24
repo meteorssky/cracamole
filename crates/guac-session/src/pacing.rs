@@ -128,10 +128,11 @@ pub async fn sync_and_check_lag(
     pacer: &mut FramePacer,
 ) -> Result<(), SessionError> {
     tx.sync().await?;
+    let started = tokio::time::Instant::now();
     let waited = tokio::select! {
         r = tx.wait_lag(SYNC_INFLIGHT_LIMIT) => r.unwrap_or(true),
         _ = tokio::time::sleep(LAG_GIVE_UP) => {
-            tracing::warn!("client did not acknowledge frames for {LAG_GIVE_UP:?}; continuing");
+            tx.note_lag_give_up(started);
             true
         }
     };

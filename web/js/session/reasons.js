@@ -11,10 +11,11 @@ const UPSTREAM = new Set([515, 520, 521]);
 const BUSY = new Set([513, 797]);
 
 /**
- * @param {{ wasConnected: boolean, userInitiated: boolean, failure: ?{code:number,message:string} }} input
+ * @param {{ wasConnected: boolean, userInitiated: boolean, suspended?: boolean, failure: ?{code:number,message:string} }} input
+ *     suspended: the tunnel failed because the page was frozen or the computer slept
  * @returns {{ reason: string, status: string, title: string, detail: string, tone: 'neutral'|'error', canRetry: boolean, canEdit: boolean }}
  */
-export function classify({ wasConnected, userInitiated, failure }) {
+export function classify({ wasConnected, userInitiated, failure, suspended = false }) {
   if (userInitiated) {
     return { reason: 'user', status: '未連線', title: '', detail: '', tone: 'neutral', canRetry: false, canEdit: false };
   }
@@ -33,6 +34,12 @@ export function classify({ wasConnected, userInitiated, failure }) {
     ...extra,
   });
 
+  // The status code only says how the browser noticed; the remote host is not to blame.
+  if (suspended) {
+    return make('suspended', '連線因分頁暫停而中斷',
+      '瀏覽器曾暫停這個分頁（分頁休眠），或電腦曾進入睡眠，因此連線中斷。若經常發生，請在瀏覽器設定中把這個網站加入不休眠的清單。',
+      { status: '連線已中斷' });
+  }
   if (AUTH.has(code)) {
     return make('auth', '驗證失敗', '遠端拒絕了這組帳號或密碼。請確認帳號與密碼，必要時編輯連線後再試。', { status: '驗證失敗', canEdit: true });
   }

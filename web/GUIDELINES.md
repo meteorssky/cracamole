@@ -30,7 +30,7 @@ web/
     main.js             # 進入點：只做組裝與啟動
     api.js              # 唯一的 fetch 封裝（錯誤正規化 {status,message,field}、逾時、401 統一處理）
     state.js            # 單一事件化狀態
-    session/            # guac.js（工作階段組裝）、tunnel.js（二元幀 Tunnel）、text.js（剪貼簿）、reasons.js（結束原因→可行動訊息）、stats.js（連線數據）、health.js（連線健康判定）、keys.js（輔助鍵）、sysinfo.js（主機資訊指令的驗證與開關）；此目錄是唯一接觸 Guacamole 的地方
+    session/            # guac.js（工作階段組裝）、tunnel.js（二元幀 Tunnel）、text.js（剪貼簿）、reasons.js（結束原因→可行動訊息）、stats.js（連線數據）、health.js（連線健康判定）、decode.js（影像解碼／繪製失敗的放行與診斷）、suspend.js（分頁凍結／睡眠判定）、keys.js（輔助鍵）、sysinfo.js（主機資訊指令的驗證與開關）；此目錄是唯一接觸 Guacamole 的地方
     views/              # login、drawer、library、editor、stage、sysinfo（主機資訊面板）、sysinfo-format（其數值格式）
     ui/                 # dialog.js（唯一的對話框／確認機制）、toast.js
     util/               # dom.js、protocols.js、theme.js
@@ -98,6 +98,7 @@ web/
    - **矮視窗**（高度 < 500px）：新工作階段預設收成浮動膠囊；使用者展開過後不再自動收合。
    - **連線庫抽屜覆蓋不擠壓**：當有活躍連線時，展開左側連線庫抽屜必須以**現代毛玻璃／高層級浮動覆蓋層（`data-overlay="true"`）**呈現，**不得**推擠舞台寬度而觸發遠端 PTY／RDP 重新縮放；支援點擊舞台背景或按 `Esc` 收合。
    - **浮動面板不改變遠端畫面**：剪貼簿面板與連線資訊面板浮在舞台上（剪貼簿位於工具列與輔助鍵列正上方，最高為舞台的 50%，超出時面板內捲動），開關不得改變 `#terminal` 尺寸或造成頁面捲動。工具列不得蓋住遠端畫面；收合工具列時空間讓給遠端。
+   - **分頁暫停後自動重連**：判定只在 `session/suspend.js`。僅當通道因分頁凍結或電腦睡眠而中斷時才自動重連，且等分頁可見才開始；最多 3 次（0、3、8 秒），成功以 toast 告知。遠端登出、驗證失敗、伺服器回報的錯誤與使用者中斷**不得**自動重連。
    - **連線警告**：判定只在 `session/health.js`，沿用每秒一次的連線數據，**不得**為此新增計時器或網路請求。「網路不穩」為往返延遲 ≥ 500ms 持續 3 秒或通道無回應；「遠端畫面停滯」為網路正常但 8 秒沒有畫面確認。恢復穩定後才自動消失；分頁在背景時不判定。警告浮在舞台上，不改變 `#terminal` 尺寸；連線資訊、主機資訊面板或浮動膠囊佔用上緣時改到工具列上方，彼此的按鈕不得互相遮蓋。
    - **橫幅佔自己的高度**：`body` 為直向 flex，工作區取剩餘高度；不得再對 `.workspace` 指定 `100vh`／`100dvh`。
 2. **萬用搜尋與即輸即連列（Omnibar Search & Quick Connect）**：
