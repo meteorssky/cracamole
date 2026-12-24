@@ -54,6 +54,7 @@ pub async fn app(directory: &Path, backend: SocketAddr) -> Router {
         backend: backend.into(),
         shutdown: CancellationToken::new(),
         media_registry: Arc::new(MediaRegistry::default()),
+        max_file_bytes: cracamole_web::DEFAULT_MAX_FILE_BYTES,
         webrtc: WebRtcConfig {
             enabled: true,
             turn: None,

@@ -40,6 +40,8 @@ rand = "=0.9.5"
 async-trait = "=0.1.92"
 
 [dev-dependencies]
+# 檔案傳輸的逾時案例用暫停時鐘驗證。
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = "0.29"
