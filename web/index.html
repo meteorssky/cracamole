@@ -197,7 +197,7 @@
         <strong id="terminal-name">準備連線</strong>
         <span id="status-meta" class="session-chip__meta"></span>
       </div>
-      <span class="statusbar__spacer"></span>
+      <span id="toolbar-spacer" class="statusbar__spacer"></span>
       <div id="toolbar-session" class="statusbar__session" role="group" aria-label="目前連線" hidden>
         <div id="paste-group" class="statusbar__split" hidden>
           <button id="quick-paste" class="btn btn--small" type="button" aria-label="貼上本機剪貼簿" title="貼上本機剪貼簿" disabled>
@@ -235,12 +235,12 @@
             <button id="back-to-menu" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" hidden>← 返回選單</button>
           </div>
           <div id="recent-connections" class="statusbar__section recent-connections" role="group" aria-label="最近連線" hidden></div>
-          <div class="statusbar__separator" role="separator"></div>
+          <div id="keep-separator" class="statusbar__separator" role="separator"></div>
           <div id="keep-sessions" class="statusbar__section" role="group" aria-label="切換主機時保持連線"
-            title="切換主機時保持其他連線；每條連線都會占用瀏覽器與伺服器資源">
+            title="切換主機或返回連線庫時保持連線；每條連線都會占用瀏覽器與伺服器資源">
             <span class="statusbar__heading" aria-hidden="true">保持連線上限</span>
-            <button id="keep-1" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemradio" tabindex="-1" data-keep="1" aria-checked="true">切換即中斷</button>
-            <button id="keep-3" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemradio" tabindex="-1" data-keep="3" aria-checked="false">保持最多 3 條</button>
+            <button id="keep-1" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemradio" tabindex="-1" data-keep="1" aria-checked="false">切換即中斷</button>
+            <button id="keep-3" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemradio" tabindex="-1" data-keep="3" aria-checked="true">保持最多 3 條</button>
             <button id="keep-5" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemradio" tabindex="-1" data-keep="5" aria-checked="false">保持最多 5 條</button>
             <button id="keep-8" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemradio" tabindex="-1" data-keep="8" aria-checked="false">保持最多 8 條</button>
           </div>

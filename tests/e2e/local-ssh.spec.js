@@ -8,6 +8,7 @@ test.skip(!process.env.CRACAMOLE_LOCAL_SSH_PORT, '需由 Rust 本機 SSH 測試�
 test('local SSH renders composited terminal and closes normally', async ({ page, request }) => {
   await ready(request);
   await page.addInitScript(() => {
+    localStorage.setItem('cracamole.keepSessions', '1'); // this test covers「切換即中斷」
     const NativeWebSocket = window.WebSocket;
     window.__testCloseCodes = [];
     window.__testClipboardDenied = false;
@@ -177,8 +178,7 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
   await expect(page.getByRole('button', { name: '貼上到終端機' })).toBeDisabled();
   await page.getByLabel('剪貼簿內容').press('Escape');
   await expect(page.getByLabel('剪貼簿內容')).toBeHidden();
-  await page.locator('#toolbar-more').click();
-  await page.getByRole('menuitem', { name: '最近連線 Local SSH regression' }).click();
+  await page.getByRole('button', { name: '最近連線 Local SSH regression' }).click();
   await page.getByRole('dialog', { name: '切換連線？' })
     .getByRole('button', { name: '取消' }).click();
   await expect(page.locator('#terminal-name')).toHaveText('另一台測試主機');
@@ -191,9 +191,7 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cracamole-recent'))))
     .toEqual([firstId, secondId]);
   await page.reload();
-  await page.locator('#toolbar-more').click();
-  await expect(page.getByRole('menuitem', { name: '最近連線 另一台測試主機' })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '最近連線 另一台測試主機' })).toBeVisible();
   const names = await page.getByRole('button', { name: /^連線 (Local SSH regression|另一台測試主機)$/ }).allTextContents();
   expect(names).toEqual(['另一台測試主機', 'Local SSH regression']);
 

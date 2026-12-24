@@ -26,7 +26,8 @@ let hooks = { onEdit: () => {}, onActive: () => {}, onBackground: () => {}, onTr
 
 const KEEP_KEY = 'cracamole.keepSessions';
 const KEEP_CHOICES = [1, 3, 5, 8]; // 1 = switching disconnects
-let keepLimit = 1;
+const KEEP_DEFAULT = 3; // going back to the library must not end the session
+let keepLimit = KEEP_DEFAULT;
 
 const alive = record => record.state === 'connecting' || record.state === 'connected';
 const retaining = () => keepLimit > 1;
@@ -474,11 +475,11 @@ function initKeepLimit() {
       option.setAttribute('aria-checked', String(Number(option.dataset.keep) === keepLimit));
     }
   };
-  let stored = 1;
+  let stored = KEEP_DEFAULT;
   try {
     stored = Number(localStorage.getItem(KEEP_KEY));
   } catch { /* storage may be blocked */ }
-  keepLimit = KEEP_CHOICES.includes(stored) ? stored : 1;
+  keepLimit = KEEP_CHOICES.includes(stored) ? stored : KEEP_DEFAULT;
   render();
   for (const option of options) {
     option.addEventListener('click', () => {

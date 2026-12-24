@@ -152,17 +152,23 @@ function updateGroupToggle() {
 function renderRecent() {
   const recent = sorted(connections.filter(connection =>
     connection.id !== active.id && recentUsed.has(connection.id),
-  )).slice(0, 2);
+  )).slice(0, 3);
   const nav = $('recent-connections');
+  const inMenu = Boolean(nav.closest('#toolbar-menu')); // drawer.js moves the group by width
   nav.hidden = recent.length === 0;
-  nav.replaceChildren(...recent.map(connection => el('button', {
-    class: 'btn btn--quiet btn--small statusbar__item recent-connections__button',
-    type: 'button',
-    role: 'menuitem',
-    tabindex: '-1',
-    'aria-label': '最近連線 ' + connection.name,
-    onclick: () => handlers.onOpen(connection),
-  }, connection.name)));
+  nav.replaceChildren(...recent.map(connection => {
+    const status = openConnections([connection], statuses)[0]?.status;
+    return el('button', {
+      class: 'btn btn--quiet btn--small recent-connections__button' + (inMenu ? ' statusbar__item' : ''),
+      type: 'button',
+      role: inMenu ? 'menuitem' : null,
+      tabindex: inMenu ? '-1' : null,
+      title: connection.name,
+      'aria-label': '最近連線 ' + connection.name + (status ? '（' + status.text + '）' : ''),
+      onclick: () => handlers.onOpen(connection),
+    }, status ? el('span', { class: 'dot', 'data-state': status.dot, 'aria-hidden': 'true' }) : null,
+    el('span', { class: 'recent-connections__name' }, connection.name));
+  }));
 }
 
 const ICONS = {
