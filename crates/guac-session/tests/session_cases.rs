@@ -782,6 +782,49 @@ async fn bp_05_syncs_within_one_millisecond_are_all_acknowledged() {
     assert_eq!(h.client.expect("nop").await.args, vec!["acked"]);
 }
 
+/// An answer that never arrives must not count against the client for the rest
+/// of the session: answering a later sync settles the earlier ones too.
+#[tokio::test(start_paused = true)]
+async fn bp_06_a_later_answer_makes_up_for_lost_ones() {
+    const BURST: usize = 8;
+    let mut h = start(Mode::SyncBurst(BURST), 65536, quick_cfg());
+    h.client.handshake("test", &[], 800, 600).await;
+    let mut last = String::new();
+    for _ in 0..BURST {
+        last = h.client.expect("sync").await.args[0].clone();
+    }
+    h.client
+        .send(Instruction::new("sync", [last]))
+        .await
+        .unwrap();
+    assert_eq!(h.client.expect("nop").await.args, vec!["acked"]);
+}
+
+/// Answers to timestamps that were never sent (or are not numbers) must not
+/// release the lag valve.
+#[tokio::test(start_paused = true)]
+async fn bp_07_invalid_answers_do_not_release_the_lag_valve() {
+    let mut h = start(Mode::SyncBurst(1), 65536, quick_cfg());
+    h.client.handshake("test", &[], 800, 600).await;
+    let sent = h.client.expect("sync").await.args[0].clone();
+    for bad in ["999999999", "0", "-1", "abc", ""] {
+        h.client
+            .send(Instruction::new("sync", [bad]))
+            .await
+            .unwrap();
+    }
+    assert!(h
+        .client
+        .recv_within(Duration::from_millis(200))
+        .await
+        .is_none());
+    h.client
+        .send(Instruction::new("sync", [sent]))
+        .await
+        .unwrap();
+    assert_eq!(h.client.expect("nop").await.args, vec!["acked"]);
+}
+
 // ---- BIN: binary frame channel ----
 
 #[tokio::test]

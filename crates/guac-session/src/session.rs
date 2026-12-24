@@ -5,8 +5,8 @@ use base64::Engine;
 use bytes::Bytes;
 use guac_display::{Display, FlushItem};
 use guac_protocol::{BinaryFrame, Instruction, Status};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
@@ -47,10 +47,59 @@ pub enum InputEvent {
 
 struct SyncState {
     start: Instant,
-    sent: AtomicU64,
-    /// Timestamp carried by the most recent `sync`; see [`SessionTx::sync`].
-    last_ts: Mutex<u64>,
-    acked: watch::Sender<u64>,
+    ledger: watch::Sender<SyncLedger>,
+}
+
+/// Unanswered `sync` timestamps kept per session. Far above any limit passed to
+/// [`SessionTx::wait_lag`]; it only bounds memory when a client never answers.
+const MAX_PENDING_SYNCS: usize = 64;
+
+/// Which `sync` timestamps were sent and which the client has answered.
+///
+/// Acknowledgement is cumulative: the client renders frames in order, so an
+/// answer to one timestamp also settles every earlier one. An answer that goes
+/// missing is therefore made good by the next, instead of counting as lag for
+/// the rest of the session.
+#[derive(Default)]
+struct SyncLedger {
+    /// Timestamp of the newest `sync` sent (0: none yet).
+    sent: u64,
+    /// Newest timestamp the client has answered.
+    acked: u64,
+    /// Sent and not yet settled, oldest first.
+    pending: VecDeque<u64>,
+}
+
+impl SyncLedger {
+    /// Record a `sync` sent at `now` and return the timestamp it must carry.
+    fn send(&mut self, now: u64) -> u64 {
+        self.sent = now.max(self.sent + 1);
+        if self.pending.len() == MAX_PENDING_SYNCS {
+            self.pending.pop_front();
+        }
+        self.pending.push_back(self.sent);
+        self.sent
+    }
+
+    /// Settle everything up to `timestamp`; returns whether that changed anything.
+    /// Repeated answers and timestamps that were never sent are ignored.
+    fn ack(&mut self, timestamp: u64) -> bool {
+        if timestamp <= self.acked || timestamp > self.sent {
+            return false;
+        }
+        self.acked = timestamp;
+        while self.pending.front().is_some_and(|t| *t <= timestamp) {
+            self.pending.pop_front();
+        }
+        true
+    }
+
+    /// The timestamp that has to be answered before at most `max` syncs are
+    /// outstanding; `None` when that already holds.
+    fn blocking(&self, max: usize) -> Option<u64> {
+        let excess = self.pending.len().checked_sub(max)?;
+        self.pending.get(excess.checked_sub(1)?).copied()
+    }
 }
 
 /// One unit on the server→client output path. Text instructions keep the
@@ -208,41 +257,38 @@ impl SessionTx {
     ///
     /// Timestamps are strictly increasing and never 0: guacamole.js answers a
     /// `sync` only when its timestamp differs from the previous one (initially
-    /// 0). Two syncs within one millisecond (idle heartbeat next to a frame)
-    /// would otherwise get a single answer, and since [`SessionTx::wait_lag`]
-    /// counts answers, each such loss would permanently shrink the in-flight
-    /// allowance until every sync stalls for `LAG_GIVE_UP`.
+    /// 0), so two syncs within one millisecond (idle heartbeat next to a frame)
+    /// would otherwise get a single answer.
     pub async fn sync(&self) -> Result<(), SessionError> {
         let now = self.sync.start.elapsed().as_millis() as u64;
-        let ts = {
-            let mut last = self.sync.last_ts.lock().unwrap_or_else(|e| e.into_inner());
-            *last = now.max(*last + 1);
-            last.to_string()
-        };
-        self.sync.sent.fetch_add(1, Ordering::SeqCst);
-        self.send(Instruction::new("sync", [ts])).await
+        let mut ts = 0;
+        // Only answers wake `wait_lag`; sending is not something to wait for.
+        self.sync.ledger.send_if_modified(|ledger| {
+            ts = ledger.send(now);
+            false
+        });
+        self.send(Instruction::new("sync", [ts.to_string()])).await
     }
 
-    /// Wait until at most `max_unacked` of the sent `sync` frames are still unanswered by the client.
+    /// Wait until at most `max_unacked` of the `sync` frames sent so far are still unanswered by
+    /// the client. An answer settles its own `sync` and all earlier ones.
     ///
     /// Returns whether the wait was actually needed: `true` when the limit was
     /// already exceeded on entry (the client is falling behind), `false` when
     /// the condition held immediately. [`FramePacer`][crate::FramePacer] uses
     /// this as its congestion signal.
     pub async fn wait_lag(&self, max_unacked: u64) -> Result<bool, SessionError> {
-        let sent = self.sync.sent.load(Ordering::SeqCst);
-        let mut rx = self.sync.acked.subscribe();
-        let mut waited = false;
-        loop {
-            let acked = *rx.borrow_and_update();
-            if sent.saturating_sub(acked) <= max_unacked {
-                return Ok(waited);
-            }
-            waited = true;
-            tokio::select! {
-                r = rx.changed() => if r.is_err() { return Err(SessionError::Closed) },
-                _ = self.cancel.cancelled() => return Err(SessionError::Closed),
-            }
+        let max = usize::try_from(max_unacked).unwrap_or(usize::MAX);
+        let Some(target) = self.sync.ledger.borrow().blocking(max) else {
+            return Ok(false);
+        };
+        let mut rx = self.sync.ledger.subscribe();
+        tokio::select! {
+            r = rx.wait_for(|ledger| ledger.acked >= target) => match r {
+                Ok(_) => Ok(true),
+                Err(_) => Err(SessionError::Closed),
+            },
+            _ = self.cancel.cancelled() => Err(SessionError::Closed),
         }
     }
 
@@ -308,7 +354,9 @@ async fn read_loop<R: AsyncRead + Unpin>(
         let ev = match ins.opcode.as_str() {
             "disconnect" => return Ok(()),
             "sync" => {
-                sync.acked.send_modify(|a| *a += 1);
+                if let Some(timestamp) = int(0).and_then(|t| u64::try_from(t).ok()) {
+                    sync.ledger.send_if_modified(|ledger| ledger.ack(timestamp));
+                }
                 None
             }
             "mouse" => match (int(0), int(1), int(2)) {
@@ -420,12 +468,9 @@ where
     let cancel = CancellationToken::new();
     let (out_tx, mut out_rx) = mpsc::channel::<SessionOut>(cfg.out_queue.max(1));
     let (ev_tx, ev_rx) = mpsc::channel::<InputEvent>(256);
-    let (ack_tx, _) = watch::channel(0u64);
     let sync = Arc::new(SyncState {
         start: Instant::now(),
-        sent: AtomicU64::new(0),
-        last_ts: Mutex::new(0),
-        acked: ack_tx,
+        ledger: watch::Sender::new(SyncLedger::default()),
     });
 
     let (sysinfo_tx, sysinfo_rx) = watch::channel(false);
@@ -567,4 +612,57 @@ where
         writer_h.abort();
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_timestamps_are_distinct_and_never_zero() {
+        let mut ledger = SyncLedger::default();
+        assert_eq!([ledger.send(0), ledger.send(0), ledger.send(1)], [1, 2, 3]);
+        assert_eq!(ledger.send(50), 50);
+        assert_eq!(ledger.send(49), 51, "a clock step back must not repeat");
+    }
+
+    #[test]
+    fn an_answer_settles_all_earlier_syncs() {
+        let mut ledger = SyncLedger::default();
+        for now in [10, 20, 30, 40, 50] {
+            ledger.send(now);
+        }
+        assert_eq!(ledger.blocking(5), None);
+        assert_eq!(ledger.blocking(3), Some(20));
+        assert_eq!(ledger.blocking(0), Some(50));
+        assert!(ledger.ack(40), "10, 20 and 30 were never answered");
+        assert_eq!(ledger.blocking(1), None);
+        assert_eq!(ledger.blocking(0), Some(50));
+    }
+
+    #[test]
+    fn repeated_stale_and_unsent_answers_are_ignored() {
+        let mut ledger = SyncLedger::default();
+        ledger.send(10);
+        ledger.send(20);
+        assert!(!ledger.ack(21), "never sent");
+        assert!(!ledger.ack(0));
+        assert!(ledger.ack(20));
+        assert!(!ledger.ack(20), "repeated");
+        assert!(!ledger.ack(10), "out of order");
+        assert_eq!(ledger.blocking(0), None);
+    }
+
+    #[test]
+    fn a_client_that_never_answers_cannot_grow_the_ledger() {
+        let mut ledger = SyncLedger::default();
+        for now in 0..10_000 {
+            ledger.send(now);
+        }
+        assert_eq!(ledger.pending.len(), MAX_PENDING_SYNCS);
+        assert!(ledger.blocking(3).is_some());
+        let newest = ledger.sent;
+        assert!(ledger.ack(newest));
+        assert_eq!(ledger.blocking(0), None);
+    }
 }
