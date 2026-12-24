@@ -101,16 +101,23 @@ jobs:
           cache-dependency-path: tests/e2e/package-lock.json
       - name: Build Java-free application
         run: docker build -f docker/cracamole-web.Dockerfile -t cracamole-web:ci .
-      - name: Java-free browser tests
-        timeout-minutes: 75
+      - name: Prepare Java-free browser tests
         run: |
-          mkdir -p target/deployment
-          sh scripts/ci_host_monitor.sh > target/deployment/host.log 2>&1 &
           docker compose -p cracamole-e2e -f docker/compose.e2e.yml build backend rdp
           docker compose -p cracamole-e2e -f docker/compose.e2e.yml up -d --no-build --wait
           cd tests/e2e
           npm ci
           npx playwright install --with-deps chromium firefox webkit
+      - name: Java-free browser tests
+        # 正常約 25 分鐘；上限不含上一步的下載時間。
+        timeout-minutes: 60
+        run: |
+          # Playwright 的 WebKit 關閉頁面時常當掉，寫出當機檔會讓磁碟堵塞數分鐘，
+          # 連帶使 Docker 與 RDP 逾時。當機本身仍會記在 kernel.log。
+          sudo sysctl -w 'kernel.core_pattern=|/bin/true'
+          mkdir -p target/deployment
+          sh scripts/ci_host_monitor.sh > target/deployment/host.log 2>&1 &
+          cd tests/e2e
           npm test
           cd ../..
           python scripts/validate_web_container.py
