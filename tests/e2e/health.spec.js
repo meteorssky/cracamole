@@ -113,6 +113,83 @@ test('ui: the status bar never covers the remote screen', async ({ page }) => {
   }
 });
 
+test('ui: recent hosts and tools sit on the toolbar when it is wide enough', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1920, height: 900 });
+  const link = await openSimulated(page, '快速切換甲');
+  const headers = { Origin: new URL(page.url()).origin };
+  const ids = [];
+  try {
+    for (const name of ['快速切換乙', '一個名稱非常非常非常非常非常非常長的正式環境跳板主機']) {
+      const response = await page.request.post('api/connections', {
+        headers, data: { name, protocol: 'rdp', params: { hostname: 'example.invalid' } },
+      });
+      ids.push((await response.json()).id);
+    }
+    await page.reload();
+    await page.locator('#toolbar-more').click();
+    await page.locator('#keep-3').click();
+    for (const name of ['快速切換甲', '一個名稱非常非常非常非常非常非常長的正式環境跳板主機', '快速切換乙']) {
+      if (!(await page.locator('#library').isVisible())) await page.locator('#toggle-library').click();
+      await page.getByRole('button', { name: `連線 ${name}`, exact: true }).click();
+      await expect(page.locator('#terminal-name')).toHaveText(name);
+      await expect(page.locator('#terminal-status')).toHaveText('已連線');
+    }
+    const bar = page.locator('#statusbar');
+    // One click switches, and the connection that was kept is not reopened.
+    const opened = link.opened;
+    await bar.getByRole('button', { name: '最近連線 快速切換甲（已連線）' }).click();
+    await expect(page.locator('#terminal-name')).toHaveText('快速切換甲');
+    expect(link.opened).toBe(opened);
+    await bar.getByRole('button', { name: '最近連線 快速切換乙（已連線）' }).click();
+    await expect(page.locator('#terminal-name')).toHaveText('快速切換乙');
+    const stats = bar.getByRole('switch', { name: '連線資訊' });
+    await stats.click();
+    await expect(stats).toBeChecked();
+    await expect(page.getByRole('region', { name: '連線資訊' })).toBeVisible();
+    await stats.click();
+    await expect(bar.getByRole('button', { name: 'Ctrl+Alt+Del' })).toBeVisible();
+    const results = await new AxeBuilder({ page }).include('#recent-connections').include('#menu-connection').analyze();
+    expect(results.violations.map(violation => `${violation.id}: ${violation.nodes.map(node => node.html).join(' | ')}`)).toEqual([]);
+    for (const width of [1920, 1500, 1499, 1000, 999, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect.poll(() => page.locator('#toolbar-menu #recent-connections').count()).toBe(width < 1000 ? 1 : 0);
+      await expect.poll(() => page.locator('#toolbar-menu #menu-connection').count()).toBe(width < 1500 ? 1 : 0);
+      await info.attach(`bar-${width}`, { body: await bar.screenshot({ path: info.outputPath(`bar-${width}.png`) }), contentType: 'image/png' });
+      expect(await bar.evaluate(node => node.scrollWidth - node.clientWidth), `overflow at ${width}`).toBeLessThanOrEqual(0);
+    }
+    await page.locator('#toolbar-more').click();
+    await expect(page.getByRole('menuitem', { name: '最近連線 快速切換甲（已連線）' })).toBeVisible();
+    await expect(page.getByRole('menuitemcheckbox', { name: '連線資訊' })).toBeVisible();
+  } finally {
+    for (const id of ids) await page.request.delete(`api/connections/${id}`, { headers });
+    await link.close();
+  }
+});
+
+test('ui: by default going back to the library keeps the session connected', async ({ page }) => {
+  const link = await openSimulated(page, '返回保留');
+  const status = page.locator('#terminal-status');
+  const leave = [() => menuClick(page, '#back-to-menu'), () => page.goBack()];
+  try {
+    const opened = link.opened;
+    for (const back of leave) {
+      await back();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(status).toHaveText('未連線');
+      await expect(page.locator('.terminal-pane[data-hidden]')).toHaveCount(1);
+      await page.getByRole('button', { name: '連線 返回保留', exact: true }).click();
+      await expect(status).toHaveText('已連線');
+    }
+    expect(link.opened, 'the kept session must be reused, not reopened').toBe(opened);
+    // 「切換即中斷」 still ends the session on the way back.
+    await menuClick(page, '#keep-1');
+    await menuClick(page, '#back-to-menu');
+    await expect(page.locator('.terminal-pane')).toHaveCount(0);
+  } finally {
+    await link.close();
+  }
+});
+
 test('ui: a silent network is reported as such and the warning ends with the session', async ({ page }, info) => {
   const link = await openSimulated(page, '網路測試');
   try {
