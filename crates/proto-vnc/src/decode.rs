@@ -57,7 +57,7 @@ pub enum Message {
     ColourMap,
 }
 
-fn lost(e: std::io::Error) -> SessionError {
+pub(crate) fn lost(e: std::io::Error) -> SessionError {
     SessionError::plugin(
         Status::UpstreamUnavailable,
         format!("VNC connection lost: {e}"),

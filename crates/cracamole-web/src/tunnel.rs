@@ -1,4 +1,4 @@
-use crate::{auth, ApiError, App};
+use crate::{auth, diag::DiagLog, ApiError, App};
 use axum::{
     extract::{
         ws::{CloseFrame, Message, WebSocket},
@@ -223,6 +223,7 @@ pub async fn upgrade(
             let result = bridge(
                 socket,
                 backend,
+                DiagLog::new(&connection.id),
                 size.wants_sysinfo(),
                 expires,
                 cancel,
@@ -482,6 +483,7 @@ async fn send_binary(socket: &mut WebSocket, payload: Vec<u8>) -> Result<(), Str
 async fn bridge(
     mut socket: WebSocket,
     (mut reader, mut writer, id): Backend,
+    mut diag: DiagLog,
     sysinfo: bool,
     expires: std::time::Instant,
     cancel: tokio_util::sync::CancellationToken,
@@ -518,7 +520,9 @@ async fn bridge(
                         while let Some(instruction)=parser.next_instruction() {
                             if instruction.opcode.is_empty() && instruction.args.len()==2 && instruction.args[0]=="ping" {
                                 send(&mut socket,instruction).await?;
-                            } else if matches!(instruction.opcode.as_str(),"key"|"mouse"|"size"|"clipboard"|"blob"|"end"|"sync"|"ack"|"nop"|"disconnect")
+                            } else if instruction.opcode == "diag" {
+                                diag.record(&instruction.args);
+                            } else if matches!(instruction.opcode.as_str(),"key"|"mouse"|"size"|"clipboard"|"blob"|"end"|"sync"|"ack"|"nop"|"disconnect"|"refresh")
                                 || (sysinfo && instruction.opcode == "sysinfo") {
                                 tokio::time::timeout(Duration::from_secs(5),writer.write_all(&instruction.encode())).await
                                     .map_err(|_|"backend write timeout".to_string())?.map_err(|e|e.to_string())?;

@@ -12,7 +12,7 @@
 //! The pull-based throttling is unchanged: the next update request is only sent after the frame
 //! was delivered, so a fast VNC server still cannot outrun the receiver.
 
-use crate::decode::{Decoder, Message};
+use crate::decode::{lost, Decoder, Message};
 use crate::handshake::{handshake, ServerInit};
 use crate::messages;
 use crate::screen::Screen;
@@ -28,8 +28,8 @@ use proto_media::VideoPipeline;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 
 /// Idle heartbeat: keep the tunnel alive (and prove liveness to the client)
@@ -46,6 +46,9 @@ struct Shared {
     /// sends the trailing sync for the last frames of a burst instead of leaving them to the idle
     /// heartbeat.
     unsynced: AtomicBool,
+    /// The client asked for the whole picture again. One stored permit: requests that arrive
+    /// while the server reader is busy collapse into one.
+    refresh: Notify,
 }
 
 fn pack(size: (u32, u32)) -> u64 {
@@ -96,6 +99,7 @@ where
     let shared = Arc::new(Shared {
         size: AtomicU64::new(pack(screen.size())),
         unsynced: AtomicBool::new(false),
+        refresh: Notify::new(),
     });
 
     let mut hello = messages::set_pixel_format(&settings.format);
@@ -139,6 +143,11 @@ where
                     {
                         messages::cut_text(&text, settings.clipboard)
                     }
+                    // Allowed for read-only too: the server is asked for nothing.
+                    InputEvent::Refresh => {
+                        shared.refresh.notify_one();
+                        continue;
+                    }
                     // The desktop keeps the server's size; the browser scales the display.
                     _ => continue,
                 };
@@ -170,9 +179,74 @@ async fn write<W: AsyncWrite + Unpin>(wr: &mut W, bytes: &[u8]) -> Result<(), Se
     .map_err(fail)
 }
 
+/// Delivery of the decoded framebuffer to the client.
+struct Output {
+    /// Phase 3 (D-15): the client negotiated the `webrtc` capability AND the
+    /// session carries a media channel — only then does the decoded framebuffer
+    /// go out as H.264. Without a channel (standalone guacd, or a web tunnel
+    /// that has not wired the RtcSession yet) the classic display path stays in
+    /// charge, so a `?webrtc=1` client never ends up with a black screen (same
+    /// gate as proto-rdp).
+    webrtc_video: bool,
+    /// H.264 delivery state (webrtc_video only); rebuilt on geometry changes.
+    video: Option<VideoPipeline>,
+    last_flush: Option<Instant>,
+    last_sync: Option<Instant>,
+    pacer: FramePacer,
+}
+
+impl Output {
+    async fn deliver(
+        &mut self,
+        tx: &SessionTx,
+        screen: &mut Screen,
+        shared: &Shared,
+    ) -> Result<(), SessionError> {
+        if self.webrtc_video {
+            let (w, h) = screen.size();
+            if self.video.is_none() {
+                self.video = Some(
+                    VideoPipeline::new(w, h)
+                        .map_err(|e| video_error(format!("H.264 encoder setup failed: {e}")))?,
+                );
+            }
+            // The framebuffer is the full desktop (w*h*4 RGBA bytes);
+            // VideoPipeline pads an odd geometry with black.
+            let frame = self
+                .video
+                .as_mut()
+                .expect("pipeline initialized above")
+                .encode_frame(screen.display.framebuffer(), w as usize, h as usize)
+                .map_err(|e| video_error(format!("H.264 encoding failed: {e}")))?;
+            // A closed media channel (front end gone) ends the session
+            // as SessionError::Closed. Pull throttling stays intact:
+            // the update request is only sent after the frame was
+            // delivered, so the server never outruns the receiver.
+            tx.send_media(Bytes::from(frame.data)).await?;
+        } else {
+            if let Some(t) = self.last_flush {
+                tokio::time::sleep_until(t + self.pacer.interval()).await;
+            }
+            if tx.flush_display(&mut screen.display).await? {
+                self.last_flush = Some(Instant::now());
+                shared.unsynced.store(true, Ordering::Release);
+                // Sync on a cadence instead of every frame: the frames in
+                // between stay in flight, so only the sync pays the ack round
+                // trip. The lag valve rides the same cadence.
+                if self.last_sync.is_none_or(|t| t.elapsed() >= SYNC_INTERVAL) {
+                    shared.unsynced.store(false, Ordering::Release);
+                    sync_and_check_lag(tx, &mut self.pacer).await?;
+                    self.last_sync = Some(Instant::now());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Reads server messages until the connection ends; never returns `Ok`.
 async fn server_loop<R: AsyncRead + Unpin>(
-    mut rd: R,
+    rd: R,
     mut decoder: Decoder,
     mut screen: Screen,
     tx: SessionTx,
@@ -180,62 +254,37 @@ async fn server_loop<R: AsyncRead + Unpin>(
     shared: Arc<Shared>,
     settings: VncSettings,
 ) -> Result<(), SessionError> {
-    // Phase 3 (D-15): the client negotiated the `webrtc` capability AND the
-    // session carries a media channel — only then does the decoded framebuffer
-    // go out as H.264. Without a channel (standalone guacd, or a web tunnel
-    // that has not wired the RtcSession yet) the classic display path stays in
-    // charge, so a `?webrtc=1` client never ends up with a black screen (same
-    // gate as proto-rdp).
-    let webrtc_video = tx.caps().webrtc && tx.has_media();
-    // H.264 delivery state (webrtc_video only); rebuilt on geometry changes.
-    let mut video: Option<VideoPipeline> = None;
-    let mut last_flush: Option<Instant> = None;
-    let mut last_sync: Option<Instant> = None;
-    let mut pacer = FramePacer::new();
+    let mut rd = BufReader::new(rd);
+    let mut output = Output {
+        webrtc_video: tx.caps().webrtc && tx.has_media(),
+        video: None,
+        last_flush: None,
+        last_sync: None,
+        pacer: FramePacer::new(),
+    };
     loop {
+        // A static desktop sends nothing, so a refresh must not wait for the next message. Only
+        // the wait for its first byte may be interrupted: `fill_buf` consumes nothing.
+        let refresh = tokio::select! {
+            _ = shared.refresh.notified() => true,
+            ready = rd.fill_buf() => {
+                ready.map_err(lost)?;
+                false
+            }
+        };
+        if refresh {
+            screen.display.mark_all_dirty();
+            output.deliver(&tx, &mut screen, &shared).await?;
+            continue;
+        }
         match decoder.read_message(&mut rd, &mut screen).await? {
             Message::Update { resized } => {
-                if webrtc_video {
-                    if resized {
-                        // Geometry changed: the H.264 pipeline is rebuilt
-                        // from the new desktop size on the next frame.
-                        video = None;
-                    }
-                    let (w, h) = screen.size();
-                    if video.is_none() {
-                        video = Some(VideoPipeline::new(w, h).map_err(|e| {
-                            video_error(format!("H.264 encoder setup failed: {e}"))
-                        })?);
-                    }
-                    // The framebuffer is the full desktop (w*h*4 RGBA bytes);
-                    // VideoPipeline pads an odd geometry with black.
-                    let frame = video
-                        .as_mut()
-                        .expect("pipeline initialized above")
-                        .encode_frame(screen.display.framebuffer(), w as usize, h as usize)
-                        .map_err(|e| video_error(format!("H.264 encoding failed: {e}")))?;
-                    // A closed media channel (front end gone) ends the session
-                    // as SessionError::Closed. Pull throttling stays intact:
-                    // the update request below is only sent after the frame
-                    // was delivered, so the server never outruns the receiver.
-                    tx.send_media(Bytes::from(frame.data)).await?;
-                } else {
-                    if let Some(t) = last_flush {
-                        tokio::time::sleep_until(t + pacer.interval()).await;
-                    }
-                    if tx.flush_display(&mut screen.display).await? {
-                        last_flush = Some(Instant::now());
-                        shared.unsynced.store(true, Ordering::Release);
-                        // Sync on a cadence instead of every frame: the frames in
-                        // between stay in flight, so only the sync pays the ack round
-                        // trip. The lag valve rides the same cadence.
-                        if last_sync.is_none_or(|t| t.elapsed() >= SYNC_INTERVAL) {
-                            shared.unsynced.store(false, Ordering::Release);
-                            sync_and_check_lag(&tx, &mut pacer).await?;
-                            last_sync = Some(Instant::now());
-                        }
-                    }
+                if resized {
+                    // Geometry changed: the H.264 pipeline is rebuilt from the
+                    // new desktop size on the next frame.
+                    output.video = None;
                 }
+                output.deliver(&tx, &mut screen, &shared).await?;
                 let (w, h) = screen.size();
                 shared.size.store(pack((w, h)), Ordering::Relaxed);
                 // After a resize the server has nothing queued for the new geometry: ask for all of it.

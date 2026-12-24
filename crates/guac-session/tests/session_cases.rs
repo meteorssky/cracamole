@@ -41,6 +41,10 @@ enum Mode {
     /// `caps` instruction, then deliver two media frames (a no-op when the
     /// session has no media channel) with a `sent` text marker for each.
     Caps,
+    /// Leave every event unread while waiting for the client to answer a
+    /// `sync` (as a plugin stuck in the lag valve does), then report the events
+    /// as they are drained. Ends the wait after 2 s.
+    Deaf,
 }
 
 struct TestPlugin {
@@ -190,6 +194,25 @@ impl ProtocolPlugin for TestPlugin {
                             .await?;
                     }
                     while ctx.events.recv().await.is_some() {}
+                    Ok(())
+                }
+                Mode::Deaf => {
+                    ctx.tx.sync().await?;
+                    let answered =
+                        tokio::time::timeout(Duration::from_secs(2), ctx.tx.wait_lag(0)).await;
+                    let state = if answered.is_ok() { "acked" } else { "stalled" };
+                    ctx.tx.send(Instruction::new("nop", [state])).await?;
+                    while let Some(ev) = ctx.events.recv().await {
+                        let text = match ev {
+                            InputEvent::Mouse { x, y, mask } => format!("m {x} {y} {mask}"),
+                            InputEvent::Key { keysym, pressed } => {
+                                format!("k {keysym} {}", u8::from(pressed))
+                            }
+                            InputEvent::Clipboard(s) => format!("c {}", s.len()),
+                            other => format!("{other:?}"),
+                        };
+                        ctx.tx.send(Instruction::new("log", [text])).await?;
+                    }
                     Ok(())
                 }
             };
@@ -1095,4 +1118,147 @@ async fn caps_webrtc_absent_by_default_and_media_send_is_a_noop() {
         .await
         .unwrap();
     assert!(h.server.await.unwrap().is_ok());
+}
+
+// ---- input backpressure ----
+
+/// Handshake with a [`Mode::Deaf`] plugin and return the pending `sync` answer.
+async fn deaf(cfg: SessionConfig) -> (Harness, Instruction) {
+    let mut h = start(Mode::Deaf, 1 << 22, cfg);
+    h.client.handshake("test", &[], 640, 480).await;
+    let sync = h.client.expect("sync").await;
+    (h, Instruction::new("sync", [sync.args[0].clone()]))
+}
+
+fn mouse(x: usize, mask: u32) -> Instruction {
+    Instruction::new("mouse", [x.to_string(), "7".into(), mask.to_string()])
+}
+
+fn key(keysym: usize, pressed: u8) -> Instruction {
+    Instruction::new("key", [keysym.to_string(), pressed.to_string()])
+}
+
+/// Events the plugin reported, up to and including the one matching `last`.
+async fn drain_until(h: &mut Harness, last: &str) -> Vec<String> {
+    let mut seen = vec![];
+    loop {
+        let i = h.client.expect("log").await;
+        seen.push(i.args[0].clone());
+        if i.args[0] == last {
+            return seen;
+        }
+    }
+}
+
+#[tokio::test]
+async fn in_01_sync_is_answered_while_the_plugin_ignores_mouse_moves() {
+    let (mut h, answer) = deaf(quick_cfg()).await;
+    for x in 0..3000 {
+        h.client.send(mouse(x, 0)).await.unwrap();
+    }
+    h.client.send(answer).await.unwrap();
+    assert_eq!(h.client.expect("nop").await.args[0], "acked");
+    // The backlog past the plugin's channel collapsed into the latest position.
+    let seen = drain_until(&mut h, "m 2999 7 0").await;
+    assert_eq!(seen.len(), 257);
+    assert_eq!(seen[255], "m 255 7 0");
+}
+
+#[tokio::test]
+async fn in_02_keys_and_button_changes_survive_in_order() {
+    let (mut h, answer) = deaf(quick_cfg()).await;
+    let mut expected = vec![];
+    // Fill the plugin's channel so that everything after it is held back.
+    for k in 0..256 {
+        h.client.send(key(k, 1)).await.unwrap();
+        expected.push(format!("k {k} 1"));
+    }
+    for (x, mask) in [
+        (1, 0),
+        (2, 0),
+        (3, 1), // press
+        (4, 1),
+        (5, 1), // drag
+        (6, 0), // release
+        (7, 8), // wheel
+        (7, 0),
+        (7, 8),
+        (7, 0),
+        (8, 0),
+        (9, 0),
+    ] {
+        h.client.send(mouse(x, mask)).await.unwrap();
+    }
+    h.client.send(key(999, 1)).await.unwrap();
+    h.client.send(mouse(10, 0)).await.unwrap();
+    h.client.send(key(999, 0)).await.unwrap();
+    h.client.send(answer).await.unwrap();
+    assert_eq!(h.client.expect("nop").await.args[0], "acked");
+    expected.extend(
+        [
+            "m 2 7 0", "m 3 7 1", "m 5 7 1", "m 6 7 0", "m 7 7 8", "m 7 7 0", "m 7 7 8", "m 7 7 0",
+            "m 9 7 0", "k 999 1", "m 10 7 0", "k 999 0",
+        ]
+        .map(String::from),
+    );
+    assert_eq!(drain_until(&mut h, "k 999 0").await, expected);
+}
+
+#[tokio::test]
+async fn in_03_a_full_backlog_returns_to_backpressure_without_losing_keys() {
+    let (mut h, answer) = deaf(quick_cfg()).await;
+    for k in 0..3000 {
+        h.client.send(key(k, 1)).await.unwrap();
+    }
+    h.client.send(answer).await.unwrap();
+    assert_eq!(h.client.expect("nop").await.args[0], "stalled");
+    let seen = drain_until(&mut h, "k 2999 1").await;
+    let expected: Vec<String> = (0..3000).map(|k| format!("k {k} 1")).collect();
+    assert_eq!(seen, expected);
+}
+
+#[tokio::test]
+async fn in_04_held_clipboard_text_is_bounded() {
+    let cfg = SessionConfig {
+        max_clipboard: 1024,
+        ..quick_cfg()
+    };
+    let (mut h, answer) = deaf(cfg).await;
+    for k in 0..256 {
+        h.client.send(key(k, 1)).await.unwrap();
+    }
+    use base64::Engine;
+    let text = base64::engine::general_purpose::STANDARD.encode([b'a'; 1024]);
+    for id in ["1", "2"] {
+        h.client
+            .send(Instruction::new("clipboard", [id, "text/plain"]))
+            .await
+            .unwrap();
+        h.client
+            .send(Instruction::new("blob", [id.to_string(), text.clone()]))
+            .await
+            .unwrap();
+        h.client.send(Instruction::new("end", [id])).await.unwrap();
+    }
+    h.client.send(answer).await.unwrap();
+    // One full clipboard is held; nothing behind it is read until the plugin drains.
+    assert_eq!(h.client.expect("nop").await.args[0], "stalled");
+    assert_eq!(drain_until(&mut h, "c 1024").await.len(), 257);
+    assert_eq!(drain_until(&mut h, "c 1024").await.len(), 1);
+}
+
+#[tokio::test]
+async fn in_05_disconnect_is_handled_while_the_plugin_ignores_events() {
+    let (mut h, _) = deaf(quick_cfg()).await;
+    for x in 0..1000 {
+        h.client.send(mouse(x, 0)).await.unwrap();
+    }
+    h.client
+        .send(Instruction::new("disconnect", Vec::<String>::new()))
+        .await
+        .unwrap();
+    let r = tokio::time::timeout(Duration::from_secs(1), h.server)
+        .await
+        .expect("disconnect must not wait for the plugin");
+    assert!(r.unwrap().is_ok());
 }

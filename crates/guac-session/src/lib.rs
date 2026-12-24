@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod backlog;
 mod error;
 mod handshake;
 mod net;

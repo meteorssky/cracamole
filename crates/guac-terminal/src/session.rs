@@ -230,6 +230,8 @@ pub async fn run_terminal(
                             term.set_local_clipboard(text);
                         }
                     }
+                    // Redraws what the terminal already shows, so it applies to read-only too.
+                    InputEvent::Refresh => display.mark_all_dirty(),
                     InputEvent::Resize { width, height } => {
                         let (width, height) = (clamp(width), clamp(height));
                         if let Some((cols, rows)) = term.resize_px(width, height) {

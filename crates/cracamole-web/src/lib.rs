@@ -5,6 +5,7 @@ mod auth;
 /// Startup environment parsing (the WebRTC switch and TURN relay); see
 /// [`WebRtcConfig`].
 mod config;
+mod diag;
 /// Phase 3 Stage 0d: the daemon→browser H.264 media path (registry, entry and
 /// pump) that connects the Stage 0c media channel to the Stage 0b `RtcSession`.
 pub mod media;
