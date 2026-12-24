@@ -10,10 +10,10 @@ import { initDrawer, setDrawerOpen } from './views/drawer.js';
 import { closeKeys, initKeys, openKeys } from './views/keys.js';
 import { duplicateConnection, openEditor, openGroupEditor, openQuickEditor, initEditor, selectKey } from './views/editor.js';
 import { clearPortable, initPortable, openPortableExport } from './views/portable.js';
-import { initLibrary, renameGroupState, renderLibrary, setActive, setConnections, setSessionStatus } from './views/library.js';
+import { initLibrary, renameGroupState, renderLibrary, setActive, setConnections, setSessionStatus, setSnapshot } from './views/library.js';
 import { hideLogin, initLogin, showLogin } from './views/login.js';
 import { initLogs, openLogs } from './views/logs.js';
-import { closeAllSessions, discardSession, initStage, openSession, showEmptyGuidance } from './views/stage.js';
+import { closeAllSessions, discardSession, initStage, openSession, refreshSnapshot, showEmptyGuidance } from './views/stage.js';
 
 async function refreshConnections() {
   const list = await api('/connections');
@@ -205,6 +205,7 @@ async function boot() {
     onAddGroup: group => openGroupEditor(group),
     onRenameGroup: openRenameGroup,
     onOpen: connection => openSession(connection),
+    onPeek: refreshSnapshot,
     onEdit: connection => openEditor(connection),
     onDuplicate: duplicateConnection,
     onExport: connection => openPortableExport(connection.id),
@@ -215,6 +216,7 @@ async function boot() {
     onEdit: connection => openEditor(connection),
     onActive: (id, dot, text, retained) => setActive(id, dot, text, retained),
     onBackground: setSessionStatus,
+    onSnapshot: setSnapshot,
     onTrusted: async connection => {
       await refreshConnections();
       openSession(connection);

@@ -363,7 +363,8 @@ export function initDrawer() {
     }
   });
   // On tablets/phones or during an active session, tapping the terminal stage dismisses the floating drawer.
-  $('terminal').addEventListener('pointerdown', () => {
+  $('terminal').addEventListener('pointerdown', event => {
+    if (event.target.closest('#terminal-placeholder button')) return; // moving it now would lose the click
     if (isDrawerOpen() && ($('library').dataset.overlay === 'true' || window.matchMedia('(max-width: 1024px)').matches)) {
       setDrawerOpen(false);
     }

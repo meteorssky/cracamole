@@ -109,3 +109,221 @@
   gap: var(--space-2);
   justify-content: center;
 }
+
+/* Home: with saved hosts the stage shows a summary, the open connections and recent hosts. */
+.empty[data-home="true"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  place-content: safe center stretch;
+  overflow-y: auto;
+}
+
+.empty[data-home="true"] > :is(.brand__hero, .status-banner, #empty-text) {
+  display: none;
+}
+
+.home__facts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.home__fact {
+  display: flex;
+  flex-direction: column-reverse;
+  min-inline-size: 5rem;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+}
+
+.home__fact dt {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.home__fact dd {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.home__recent {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  max-inline-size: 64rem;
+  margin: 0 auto;
+  padding: 0;
+  list-style: none;
+}
+
+.home__recent > li {
+  flex: 0 1 20rem;
+  min-inline-size: 0;
+}
+
+.home__host .badge,
+.home__used {
+  justify-self: end;
+}
+
+.home__host {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  inline-size: 100%;
+  min-block-size: var(--tap);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.home__host:hover {
+  border-color: var(--accent-hover);
+}
+
+.home__name,
+.home__endpoint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home__name {
+  font-weight: 600;
+}
+
+.home__endpoint,
+.home__used {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* Floating picture of a background connection (peek.js places it). */
+.peek {
+  position: fixed;
+  z-index: 30;
+  inline-size: 24rem;
+  overflow: hidden;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-3);
+  pointer-events: none;
+}
+
+.peek__picture {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: var(--terminal-bg);
+}
+
+.peek__bar {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+.previews__title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-lg);
+}
+
+.previews {
+  inline-size: 100%;
+}
+
+.previews__items {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.preview {
+  flex: 1 1 24rem;
+  min-inline-size: 0;
+  max-inline-size: 40rem;
+}
+
+.preview__open {
+  display: block;
+  inline-size: 100%;
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.preview__open:hover {
+  border-color: var(--accent-hover);
+}
+
+.preview__picture {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  background: var(--terminal-bg);
+  color: var(--on-terminal-muted);
+}
+
+.preview__picture canvas {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+.preview__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--tap);
+  padding-inline: var(--space-3);
+  border-block-start: 1px solid var(--border);
+}
+
+.preview__name {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview__time {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* here the open drawer floats over the stage: keep the content beside it */
+@media (min-width: 761px) and (max-width: 1024px) {
+  .drawer:not([hidden]) ~ .stage .empty[data-home="true"] {
+    padding-inline-start: calc(24rem + var(--space-4));
+  }
+}

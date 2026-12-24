@@ -22,7 +22,7 @@ const sessions = new Map(); // connection id -> record
 let current = null; // { connection, session, pane, attempt, identity, state, clipboard, modifiers }
 let attempts = 0;
 let confirmationPending = false;
-let hooks = { onEdit: () => {}, onActive: () => {}, onBackground: () => {}, onTrusted: () => {} };
+let hooks = { onEdit: () => {}, onActive: () => {}, onBackground: () => {}, onSnapshot: () => {}, onTrusted: () => {} };
 
 const KEEP_KEY = 'cracamole.keepSessions';
 const KEEP_CHOICES = [1, 3, 5, 8]; // 1 = switching disconnects
@@ -211,7 +211,10 @@ function onBackgroundState(record, state, info) {
 }
 
 function destroy(record) {
-  if (sessions.get(record.connection.id) === record) sessions.delete(record.connection.id);
+  if (sessions.get(record.connection.id) === record) {
+    sessions.delete(record.connection.id);
+    hooks.onSnapshot(record.connection.id, null);
+  }
   record.session?.dispose();
   record.pane.remove();
 }
@@ -245,6 +248,12 @@ function resetStage() {
   setDrawerOpen(true);
 }
 
+// Take a fresh still picture of a session that is running in the background.
+export function refreshSnapshot(id) {
+  const record = sessions.get(id);
+  if (record?.state === 'connected') hooks.onSnapshot(id, () => record.session.snapshot());
+}
+
 // Take the current session off screen without disconnecting it.
 function detach() {
   const record = current;
@@ -252,6 +261,8 @@ function detach() {
   if (!alive(record)) {
     destroy(record);
   } else {
+    // The still picture for the library; it can only be taken before the pane is hidden.
+    refreshSnapshot(record.connection.id);
     record.session?.release();
     record.pane.dataset.hidden = 'true';
   }
