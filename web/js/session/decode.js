@@ -1,8 +1,10 @@
-// Keeps one image that cannot be decoded from freezing the display, and reports what happened.
+// Keeps one image that cannot be decoded or drawn from freezing the display, and reports it.
 //
 // guacamole.js blocks its ordered draw queue until createImageBitmap() resolves and never handles
-// a rejection: one lost decode and no later `sync` is answered. Here every decode ends, with a
-// transparent stand-in if need be; the server is then asked to send the screen again (`refresh`).
+// a rejection; an exception while drawing likewise leaves the frame in the queue for good. Either
+// way no later `sync` is answered. Here every decode ends, with a transparent stand-in if need be,
+// and no image draw throws; the server is then asked to send the screen again (`refresh`).
+// Bitmaps, which guacamole.js leaves to the garbage collector, are closed once drawn.
 // `diag` messages put these events, stuck frames and page suspensions into the server log.
 
 export const LIMITS = {
@@ -26,7 +28,7 @@ export const LIMITS = {
 export function guardDisplay({ display, send, connected, now = () => performance.now() }) {
   const waiting = []; // when each unanswered `sync` arrived; answers come in order
   const reported = {}; // diag kind -> when it was last sent
-  const counts = { 'decode-failed': 0, 'decode-timeout': 0 };
+  const counts = { 'decode-failed': 0, 'decode-timeout': 0, 'draw-failed': 0 };
   let decoding = 0;
   let stalledSince = null;
   let refreshTimer = null;
@@ -58,6 +60,32 @@ export function guardDisplay({ display, send, connected, now = () => performance
     refreshDelay = Math.min(refreshDelay * 2, LIMITS.refreshMaxMs);
   }
 
+  function failure(kind, bytes) {
+    if (stopped) return;
+    counts[kind] += 1;
+    diag(kind, counts[kind], bytes);
+    requestRefresh();
+  }
+
+  // Stands in for the layer guacamole.js draws one image on: draws it once, never throws.
+  function once(layer) {
+    let done = false;
+    return {
+      drawImage(x, y, image) {
+        // A frame runs again if another of its operations threw; the bitmap is closed by then.
+        if (done) return;
+        done = true;
+        try {
+          layer.drawImage(x, y, image);
+        } catch {
+          failure('draw-failed', 0);
+        } finally {
+          if (image !== blank) image.close?.(); // ImageBitmap only; an <img> has no close
+        }
+      },
+    };
+  }
+
   // Always resolves: with the bitmap, or with a transparent pixel after a failure or a timeout.
   function decode(native, source) {
     return new Promise(resolve => {
@@ -72,10 +100,7 @@ export function guardDisplay({ display, send, connected, now = () => performance
         if (done) return;
         blank ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
         finish(blank);
-        if (stopped) return;
-        counts[kind] += 1;
-        diag(kind, counts[kind], source.size);
-        requestRefresh();
+        failure(kind, source.size);
       };
       decoding += 1;
       const timer = setTimeout(() => giveUp('decode-timeout'), LIMITS.decodeMs);
@@ -92,9 +117,10 @@ export function guardDisplay({ display, send, connected, now = () => performance
   }
 
   const drawBlob = display.drawBlob;
-  display.drawBlob = function guardedDrawBlob(...args) {
+  display.drawBlob = function guardedDrawBlob(layer, x, y, blob) {
+    const args = [once(layer), x, y, blob]; // drawBlob uses nothing but drawImage of the layer
     const native = globalThis.createImageBitmap;
-    if (!native) return drawBlob.apply(this, args); // the Image fallback handles its own errors
+    if (!native) return drawBlob.apply(this, args); // the Image fallback handles load errors
     // Swapped only for this synchronous call, in which guacamole.js starts the decode.
     globalThis.createImageBitmap = source => decode(native, source);
     try {

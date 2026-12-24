@@ -10,8 +10,17 @@ const { pathToFileURL } = require('node:url');
 const load = () => import(pathToFileURL(path.join(__dirname, '../../web/js/session/decode.js')).href);
 
 // Just enough DOM for Guacamole.Display; canvases record what is drawn on them.
+let failDraws = 0; // the next N drawImage calls throw
 function fakeElement(tag, drawn) {
-  const context = new Proxy({ drawImage: image => drawn.push(image) }, {
+  const drawImage = image => {
+    if (image.closeCount) throw new Error('InvalidStateError: closed bitmap');
+    if (failDraws > 0) {
+      failDraws -= 1;
+      throw new Error('draw failed');
+    }
+    drawn.push(image);
+  };
+  const context = new Proxy({ drawImage }, {
     get: (target, name) => (name in target ? target[name] : () => {}),
     set: () => true,
   });
@@ -31,7 +40,7 @@ globalThis.document = {
 };
 vm.runInThisContext(fs.readFileSync(path.join(__dirname, '../../web/vendor/guacamole.js'), 'utf8'));
 
-const bitmap = name => ({ name, width: 4, height: 4, closed: false, close() { this.closed = true; } });
+const bitmap = name => ({ name, width: 4, height: 4, closeCount: 0, close() { this.closeCount += 1; } });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 /**
@@ -41,6 +50,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 async function setup(t, { guard = true } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000000 });
   drawn.length = 0;
+  failDraws = 0;
   documentListeners.clear();
   globalThis.document.hidden = false;
   const decodes = [];
@@ -129,11 +139,11 @@ test('a decode that never finishes gives way after 10 s and a late bitmap is clo
   const late = bitmap('late');
   s.decodes[1].resolve(late);
   await settle();
-  assert.equal(late.closed, true);
+  assert.equal(late.closeCount, 1);
   assert.equal(drawn.includes(late), false);
 });
 
-test('a timely bitmap is drawn as is, never closed, and nothing is reported', async t => {
+test('a timely bitmap is drawn as is, closed exactly once after drawing, and nothing is reported', async t => {
   const s = await setup(t);
   s.image();
   s.sync(1);
@@ -142,9 +152,90 @@ test('a timely bitmap is drawn as is, never closed, and nothing is reported', as
   await settle();
   await s.advance(600000);
   assert.equal(drawn[0], a);
-  assert.equal(a.closed, false);
+  assert.equal(a.closeCount, 1);
   assert.equal(s.decodes.length, 1);
   assert.deepEqual(s.sent.filter(m => m[0] !== 'nop'), [['sync', '1']]); // nop: the client keep-alive
+});
+
+test('a draw that throws does not wedge the queue: later syncs are answered and a refresh asked', async t => {
+  const s = await setup(t);
+  failDraws = 1;
+  const [a, b] = [bitmap('a'), bitmap('b')];
+  s.image();
+  s.sync(1);
+  s.decodes[0].resolve(a);
+  await settle();
+  s.image();
+  s.sync(2);
+  s.decodes[1].resolve(b);
+  await settle();
+  assert.deepEqual(s.answers(), [1, 2]);
+  assert.deepEqual(drawn, [b]);
+  assert.deepEqual([a.closeCount, b.closeCount], [1, 1]);
+  assert.deepEqual(s.diags(), [['draw-failed', '0', '1', '0']]);
+  await s.advance(1000);
+  assert.equal(s.refreshes(), 1);
+});
+
+test('a throwing draw among several frames of one flush leaves the others intact', async t => {
+  const s = await setup(t);
+  threeFrames(s);
+  const bitmaps = [bitmap('a'), bitmap('b'), bitmap('c')];
+  s.decodes[1].resolve(bitmaps[1]);
+  s.decodes[2].resolve(bitmaps[2]);
+  await settle();
+  assert.deepEqual(s.answers(), []);
+  failDraws = 1; // the first frame, drawn together with the other two
+  s.decodes[0].resolve(bitmaps[0]);
+  await settle();
+  assert.deepEqual(s.answers(), [1, 2, 3]);
+  assert.deepEqual(drawn, [bitmaps[1], bitmaps[2]]);
+  assert.deepEqual(bitmaps.map(b => b.closeCount), [1, 1, 1]);
+  await s.advance(1000);
+  assert.equal(s.refreshes(), 1);
+});
+
+test('the shared stand-in is never closed, even when drawing it throws', async t => {
+  const s = await setup(t);
+  threeFrames(s);
+  failDraws = 1;
+  for (const decode of s.decodes) decode.reject(new Error('broken'));
+  await settle();
+  assert.deepEqual(s.answers(), [1, 2, 3]);
+  assert.equal(drawn.length, 2);
+  assert.equal(drawn[0], drawn[1]);
+});
+
+test('running a frame again neither redraws nor reports the closed bitmap', async t => {
+  const s = await setup(t);
+  const a = bitmap('a');
+  s.image();
+  s.decodes[0].resolve(a);
+  await settle();
+  // Another operation of the same frame throws once, so guacamole.js runs the whole frame again.
+  let throwOnce = true;
+  const other = { drawImage() { if (throwOnce) { throwOnce = false; throw new Error('other'); } } };
+  s.display.drawImage(other, 0, 0, a);
+  assert.throws(() => s.sync(1), /other/);
+  s.sync(2);
+  assert.deepEqual(s.answers(), [1, 2]);
+  assert.deepEqual(drawn, [a]);
+  assert.equal(a.closeCount, 1);
+  assert.deepEqual(s.diags(), []);
+});
+
+test('a draw that throws on the Image fallback path is reported too', async t => {
+  const s = await setup(t);
+  delete globalThis.createImageBitmap;
+  const images = [];
+  globalThis.Image = class { constructor() { images.push(this); this.width = this.height = 4; } };
+  t.after(() => { delete globalThis.Image; });
+  s.image();
+  s.sync(1);
+  failDraws = 1;
+  images[0].onload();
+  assert.deepEqual(s.answers(), [1]);
+  assert.deepEqual(s.diags(), [['draw-failed', '0', '1', '0']]);
 });
 
 test('createImageBitmap is restored after every call, including one that throws', async t => {
