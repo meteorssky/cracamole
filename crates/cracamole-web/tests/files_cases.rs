@@ -982,7 +982,7 @@ async fn files_stalled_and_trickling_chunks_are_bounded() {
         )
         .await;
     assert!(
-        matches!(answer.status.as_u16(), 404 | 408),
+        matches!(answer.status.as_u16(), 404 | 504),
         "{}",
         answer.status
     );
@@ -999,7 +999,7 @@ async fn files_stalled_and_trickling_chunks_are_bounded() {
         )
         .await;
     assert!(
-        matches!(answer.status.as_u16(), 404 | 408),
+        matches!(answer.status.as_u16(), 404 | 504),
         "{}",
         answer.status
     );

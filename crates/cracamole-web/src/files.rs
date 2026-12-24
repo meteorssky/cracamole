@@ -894,7 +894,7 @@ async fn read_chunk(upload: &Upload, scope: &Scope, body: Body) -> Result<Bytes,
             _ = scope.ended() => return Err(ended()),
             _ = upload.abort.cancelled() => return Err(ended()),
             next = timeout_at(idle, stream.next()) => next
-                .map_err(|_| ApiError::new(StatusCode::REQUEST_TIMEOUT, "上傳區塊傳送逾時"))?,
+                .map_err(|_| ApiError::new(StatusCode::GATEWAY_TIMEOUT, "上傳區塊傳送逾時"))?,
         };
         let Some(piece) = next else {
             return Ok(data.freeze());
