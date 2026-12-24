@@ -1,0 +1,449 @@
+// SSH file panel. Self-contained like sysinfo.spec.js: the test serves web/ itself and mocks the
+// API and tunnel, so it needs neither cracamole-web nor an SSH host.
+const { test, expect } = require('@playwright/test');
+const AxeBuilder = require('@axe-core/playwright').default;
+const fs = require('node:fs');
+const path = require('node:path');
+
+const WEB = path.resolve(__dirname, '../../web');
+const ORIGIN = 'http://cracamole.test';
+const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.png': 'image/png' };
+const HOSTILE = '<img src=x onerror="window.__pwned=1">';
+const KIB = 1024;
+
+const connection = (id, name, params = {}) => ({
+  id, name, protocol: 'ssh', params: { hostname: id + '.test', username: 'tester', ...params }, configured_secrets: [],
+});
+const CONNECTIONS = [
+  connection('alpha', '主機甲', { 'enable-sftp': 'true' }),
+  connection('beta', '主機乙', { 'enable-sftp': 'true' }),
+  connection('plain', '未啟用'),
+];
+const PROTOCOLS = [{
+  name: 'ssh', label: 'SSH', default_port: 22, identity: 'host-key',
+  args: ['hostname', 'port', 'username', 'password', 'host-key', 'enable-sftp', 'sftp-root-directory',
+    'sftp-disable-download', 'sftp-disable-upload'],
+}];
+
+const entry = (name, kind = 'file', extra = {}) =>
+  ({ name, kind, size: kind === 'file' ? 2048 : null, modified: 1767225600, operable: true, ...extra });
+const TREE = {
+  '/home/tester': [
+    entry('zeta.txt'), entry('docs', 'directory'), entry(HOSTILE), entry('bad\uFFFD', 'file', { operable: false }),
+  ],
+  '/home/tester/docs': [entry('inner.txt')],
+  '/home': [entry('tester', 'directory')],
+};
+
+const instruction = (...elements) => elements.map(value => [...value].length + '.' + value).join(',') + ';';
+
+/**
+ * `hooks.chunk({ upload, offset, body, route })` may answer a chunk itself (return true);
+ * `hooks.list(sid, path)` may delay or replace a listing.
+ */
+async function serve(page, hooks = {}) {
+  const server = { calls: [], uploads: new Map(), existing: new Set(), lists: [], tunnels: [] };
+  const sid = id => '$sid-' + id;
+  await page.route(ORIGIN + '/**', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const fixed = {
+      '/api/session': { authenticated: true, webrtc: false },
+      '/api/protocols': PROTOCOLS,
+      '/api/connections': CONNECTIONS,
+    }[url.pathname];
+    if (fixed) return route.fulfill({ json: fixed });
+
+    const match = /^\/api\/sessions\/([^/]+)\/files\/(.+)$/.exec(url.pathname);
+    if (match) {
+      const [, encoded, operation] = match;
+      expect(request.method()).toBe('POST');
+      const session = decodeURIComponent(encoded);
+      if (operation === 'list') {
+        const wanted = request.postDataJSON().path ?? '/home/tester';
+        server.lists.push({ session, path: wanted });
+        const reply = await hooks.list?.(session, wanted);
+        return route.fulfill(reply || { json: {
+          path: wanted, entries: TREE[wanted] || [], truncated: wanted === '/home', can_upload: true, can_download: true,
+        } });
+      }
+      if (operation === 'ticket') {
+        server.calls.push(['ticket', request.postDataJSON().path]);
+        return route.fulfill({ json: { ticket: 'tk-1', name: 'zeta.txt', size: 5 } });
+      }
+      if (operation === 'uploads') {
+        const body = request.postDataJSON();
+        server.calls.push(['create', body.path, body.overwrite, session]);
+        if (!body.overwrite && server.existing.has(body.path)) {
+          return route.fulfill({ status: 409, json: { error: '同名檔案已存在。' } });
+        }
+        const id = 'u' + (server.uploads.size + 1);
+        server.uploads.set(id, { id, path: body.path, size: body.size, received: 0, data: [] });
+        return route.fulfill({ status: 201, json: { upload_id: id, chunk_size: 256 * KIB } });
+      }
+      const [, id, action] = operation.split('/');
+      const upload = server.uploads.get(id);
+      server.calls.push([action, id]);
+      if (action === 'abort') return route.fulfill({ status: 204, body: '' });
+      if (action === 'status') return route.fulfill({ json: { received: upload.received } });
+      if (action === 'complete') return route.fulfill({ status: 201, json: { size: upload.size } });
+      const offset = Number(request.headers()['x-cracamole-offset']);
+      const data = request.postDataBuffer();
+      expect(request.headers()['content-type']).toBe('application/octet-stream');
+      if (await hooks.chunk?.({ upload, offset, body: data, route })) return undefined;
+      upload.data.push(data);
+      upload.received = offset + data.length;
+      return route.fulfill({ json: { received: upload.received } });
+    }
+    if (url.pathname.startsWith('/api/downloads/')) {
+      server.calls.push(['download', url.pathname]);
+      return route.fulfill({
+        body: 'hello', headers: { 'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment; filename="zeta.txt"' },
+      });
+    }
+    const file = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/assets\//, '');
+    const full = path.join(WEB, file);
+    if (!full.startsWith(WEB) || !fs.existsSync(full)) return route.fulfill({ status: 404, body: '' });
+    return route.fulfill({
+      body: fs.readFileSync(full),
+      headers: { 'content-type': (TYPES[path.extname(full)] || 'text/plain') + '; charset=utf-8' },
+    });
+  });
+  await page.routeWebSocket(/\/api\/connections\/.+\/tunnel/, socket => {
+    const id = new URL(socket.url()).pathname.split('/')[3];
+    const tunnel = { input: [], end: () => socket.close({ code: 1000 }) };
+    server.tunnels.push(tunnel);
+    socket.onMessage(message => {
+      if (message.startsWith('0.,4.ping,')) socket.send(message);
+      else if (message.startsWith('3.key,')) tunnel.input.push(message);
+    });
+    socket.send(instruction('', sid(id)));
+    socket.send(instruction('size', '0', '640', '480'));
+    socket.send(instruction('sync', '1'));
+  });
+  await page.goto(ORIGIN + '/');
+  await expect(page.locator('#workspace')).toBeVisible();
+  return server;
+}
+
+const panel = page => page.getByRole('region', { name: '檔案', exact: true });
+const menuItem = page => page.getByRole('menuitemcheckbox', { name: '檔案', exact: true });
+const more = page => page.getByRole('button', { name: '更多', exact: true });
+const list = page => panel(page).getByRole('list', { name: '遠端項目' });
+const uploads = page => panel(page).getByRole('region', { name: '上傳' });
+const file = (name, size) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(size, 7) });
+const choose = (page, ...files) => page.locator('#files-input').setInputFiles(files);
+const actions = (server, name) => server.calls.filter(call => call[0] === name);
+
+async function connect(page, name) {
+  const toggle = page.getByRole('button', { name: '開啟連線庫' });
+  if (await toggle.isVisible()) await toggle.click();
+  await page.getByRole('button', { name: `連線 ${name}`, exact: true }).click();
+  await expect(page.locator('#terminal-status')).toHaveText('已連線');
+}
+
+async function openPanel(page, name = '主機甲') {
+  await connect(page, name);
+  await more(page).click();
+  await menuItem(page).click();
+  await expect(list(page).getByRole('listitem').first()).toBeVisible();
+}
+
+test('no entry when file transfer is not enabled', async ({ page }) => {
+  const server = await serve(page);
+  await connect(page, '未啟用');
+  await more(page).click();
+  await expect(page.getByRole('menuitemcheckbox', { name: '連線資訊' })).toBeVisible();
+  await expect(menuItem(page)).toHaveCount(0);
+  await expect(panel(page)).toBeHidden();
+  expect(server.lists).toEqual([]);
+});
+
+test('browsing: order, breadcrumbs, up, refresh, truncation, hostile and inoperable names', async ({ page }) => {
+  const server = await serve(page);
+  await openPanel(page);
+  expect(server.lists).toEqual([{ session: '$sid-alpha', path: '/home/tester' }]);
+  const names = list(page).locator('.files__name');
+  await expect(names.first()).toHaveText('docs/');
+  await expect(list(page)).toContainText(HOSTILE);
+  await expect(panel(page).locator('img')).toHaveCount(0);
+  expect(await page.evaluate(() => window.__pwned)).toBeUndefined();
+  const inoperable = list(page).getByRole('listitem').filter({ hasText: 'bad\uFFFD' });
+  await expect(inoperable).toContainText('無法操作');
+  await expect(inoperable.getByRole('button')).toHaveCount(0);
+
+  await list(page).getByRole('button', { name: 'docs/' }).click();
+  await expect(list(page)).toContainText('inner.txt');
+  const crumbs = panel(page).getByRole('navigation', { name: '路徑' });
+  await expect(crumbs.getByRole('button', { name: 'docs' })).toHaveAttribute('aria-current', 'location');
+  await panel(page).getByRole('button', { name: '上一層' }).click();
+  await expect(list(page)).toContainText('zeta.txt');
+  await crumbs.getByRole('button', { name: 'home', exact: true }).click();
+  await expect(panel(page)).toContainText('清單已截斷');
+  const refresh = panel(page).getByRole('button', { name: '重新整理' });
+  await refresh.click();
+  await expect.poll(() => server.lists.at(-1).path).toBe('/home');
+  await expect(refresh).toBeFocused();
+  expect(server.lists).toHaveLength(5);
+});
+
+test('upload in chunks with progress; only two run at once; cancel aborts', async ({ page }) => {
+  const held = [];
+  const server = await serve(page, {
+    chunk: ({ upload, offset, route }) => {
+      if (offset === 0) return false;
+      held.push({ upload, offset, route });
+      return true;
+    },
+  });
+  await openPanel(page);
+  await choose(page, file('one.bin', 600 * KIB), file('two.bin', 600 * KIB), file('three.bin', KIB));
+  await expect.poll(() => held.length).toBe(2);
+  const row = name => uploads(page).getByRole('listitem').filter({ hasText: name });
+  await expect(row('one.bin')).toContainText('上傳中');
+  await expect(row('one.bin')).toContainText('256.0 KB / 600.0 KB');
+  await expect(row('three.bin')).toContainText('等待中');
+  await expect(uploads(page).getByRole('progressbar', { name: '上傳進度 one.bin' })).toBeVisible();
+  expect(actions(server, 'create')).toHaveLength(2);
+
+  await row('one.bin').getByRole('button', { name: '取消 one.bin' }).click();
+  await expect(row('one.bin')).toContainText('已取消');
+  await expect.poll(() => actions(server, 'abort')).toEqual([['abort', 'u1']]);
+  await expect(row('three.bin')).toContainText('已完成');
+  expect(server.uploads.get('u3').received).toBe(KIB);
+  expect(actions(server, 'complete')).toEqual([['complete', 'u3']]);
+  // a finished upload into the directory on screen refreshes it
+  await expect.poll(() => server.lists.length).toBe(2);
+  await panel(page).getByRole('button', { name: '清除已結束的項目' }).click();
+  await expect(row('three.bin')).toHaveCount(0);
+  await expect(row('two.bin')).toHaveCount(1);
+});
+
+test('an empty file completes without chunks', async ({ page }) => {
+  const server = await serve(page);
+  await openPanel(page);
+  await choose(page, file('empty.bin', 0));
+  await expect(uploads(page)).toContainText('已完成');
+  expect(server.calls.map(call => call[0])).toEqual(['create', 'complete']);
+});
+
+test('409 asks first; overwrite resends with overwrite=true', async ({ page }) => {
+  const server = await serve(page);
+  server.existing.add('/home/tester/zeta.txt');
+  await openPanel(page);
+  await choose(page, file('zeta.txt', KIB));
+  await expect(uploads(page)).toContainText('要覆寫遠端的同名檔案嗎？');
+  expect(actions(server, 'create')).toEqual([['create', '/home/tester/zeta.txt', false, '$sid-alpha']]);
+  await uploads(page).getByRole('button', { name: '覆寫 zeta.txt' }).click();
+  await expect(uploads(page)).toContainText('已完成');
+  expect(actions(server, 'create')[1][2]).toBe(true);
+  await choose(page, file('zeta.txt', KIB));
+  await uploads(page).getByRole('button', { name: '略過 zeta.txt' }).click();
+  await expect(uploads(page)).toContainText('已取消');
+  expect(actions(server, 'create')).toHaveLength(3);
+});
+
+test('a proxy page shrinks the chunk; a block at 64 KiB stops with a message', async ({ page }) => {
+  const sizes = [];
+  let limit = 100 * KIB;
+  await serve(page, {
+    chunk: async ({ body, route }) => {
+      sizes.push(body.length / KIB);
+      if (body.length <= limit) return false;
+      await route.fulfill({ status: 403, contentType: 'text/html', body: '<h1>Blocked by gateway</h1>' });
+      return true;
+    },
+  });
+  await openPanel(page);
+  await choose(page, file('big.bin', 300 * KIB));
+  await expect(uploads(page)).toContainText('已完成');
+  expect(sizes.slice(0, 4)).toEqual([256, 128, 64, 64]);
+  limit = 0;
+  sizes.length = 0;
+  await choose(page, file('stuck.bin', 300 * KIB));
+  await expect(uploads(page)).toContainText('上傳可能被公司網路或代理伺服器阻擋');
+  await expect(uploads(page)).not.toContainText('Blocked by gateway');
+  expect(sizes).toEqual([256, 128, 64]);
+});
+
+test('a lost reply is resumed through status; repeated failures stop', async ({ page }) => {
+  let lost = true;
+  let down = false;
+  const offsets = [];
+  const server = await serve(page, {
+    chunk: async ({ upload, offset, body, route }) => {
+      offsets.push(offset / KIB);
+      if (down) {
+        await route.fulfill({ status: 502, contentType: 'text/html', body: 'bad gateway' });
+        return true;
+      }
+      if (offset !== 0 || !lost) return false;
+      lost = false;
+      upload.received = offset + body.length;
+      await route.abort('connectionreset');
+      return true;
+    },
+  });
+  await openPanel(page);
+  await choose(page, file('resume.bin', 300 * KIB));
+  await expect(uploads(page)).toContainText('已完成');
+  expect(offsets).toEqual([0, 256]);
+  expect(actions(server, 'status')).toHaveLength(1);
+  down = true;
+  offsets.length = 0;
+  await choose(page, file('down.bin', KIB));
+  await expect(uploads(page)).toContainText('上傳失敗');
+  expect(offsets).toEqual([0, 0, 0, 0]);
+  expect(actions(server, 'abort')).toEqual([['abort', 'u2']]);
+});
+
+test('download takes a ticket and lets the browser save the file', async ({ page }) => {
+  const server = await serve(page);
+  await openPanel(page);
+  const download = page.waitForEvent('download');
+  await panel(page).getByRole('button', { name: '下載 zeta.txt' }).click();
+  expect((await download).url()).toBe(ORIGIN + '/api/downloads/tk-1');
+  expect(actions(server, 'ticket')).toEqual([['ticket', '/home/tester/zeta.txt']]);
+  await expect(page.locator('#terminal-status')).toHaveText('已連線');
+});
+
+test('switching sessions aborts uploads and ignores late replies', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('cracamole.keepSessions', '3'));
+  let release;
+  let slow = false;
+  const server = await serve(page, {
+    chunk: () => true, // never answered
+    list: (session, wanted) => {
+      if (!slow || session !== '$sid-alpha') return undefined;
+      return new Promise(resolve => {
+        release = () => resolve({ json: {
+          path: wanted, entries: [entry('late-alpha')], truncated: false, can_upload: true, can_download: true,
+        } });
+      });
+    },
+  });
+  await openPanel(page);
+  await choose(page, file('one.bin', KIB));
+  await expect.poll(() => actions(server, 'chunk').length).toBe(1);
+  slow = true;
+  await panel(page).getByRole('button', { name: '重新整理' }).click();
+  await expect.poll(() => Boolean(release)).toBe(true);
+  await connect(page, '主機乙');
+  await expect.poll(() => actions(server, 'abort')).toEqual([['abort', 'u1']]);
+  await expect.poll(() => server.lists.at(-1).session).toBe('$sid-beta');
+  await expect(uploads(page)).toBeHidden();
+  release();
+  await expect(list(page)).toContainText('zeta.txt');
+  await expect(panel(page)).not.toContainText('late-alpha');
+  // ending the session clears the panel; a session without the option closes it
+  await page.getByRole('button', { name: '中斷連線' }).click();
+  await expect(panel(page)).toBeHidden();
+  await connect(page, '未啟用');
+  await expect(panel(page)).toBeHidden();
+});
+
+test('a closed tunnel aborts and clears; 401 returns to the login screen', async ({ page }) => {
+  let expired = false;
+  const server = await serve(page, {
+    chunk: () => true,
+    list: () => (expired ? { status: 401, json: { error: '請先登入。' } } : undefined),
+  });
+  await openPanel(page);
+  await choose(page, file('one.bin', KIB));
+  await expect.poll(() => actions(server, 'chunk').length).toBe(1);
+  server.tunnels[0].end();
+  await expect(panel(page)).toContainText('工作階段已結束');
+  await expect(list(page).getByRole('listitem')).toHaveCount(0);
+  await expect.poll(() => actions(server, 'abort')).toEqual([['abort', 'u1']]);
+  await page.getByRole('button', { name: '重新連線' }).click();
+  await expect(list(page)).toContainText('zeta.txt');
+  expired = true;
+  await panel(page).getByRole('button', { name: '重新整理' }).click();
+  await expect(page.locator('#login-view')).toBeVisible();
+});
+
+test('keyboard: Escape closes and returns focus; keys in the panel do not reach the terminal', async ({ page }) => {
+  const server = await serve(page);
+  await openPanel(page);
+  await expect(page.getByRole('button', { name: '關閉檔案面板' })).toBeFocused();
+  await list(page).getByRole('button', { name: 'docs/' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(list(page)).toContainText('inner.txt');
+  // the focused button disappeared with the old listing; focus stays in the panel
+  await expect(page.getByRole('button', { name: '關閉檔案面板' })).toBeFocused();
+  expect(server.tunnels[0].input).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toBeHidden();
+  await expect(more(page)).toBeFocused();
+  await more(page).click();
+  await page.getByRole('menuitemcheckbox', { name: '連線資訊' }).click();
+  await more(page).click();
+  await menuItem(page).click();
+  await expect(page.getByRole('region', { name: '連線資訊' })).toBeHidden();
+  await expect(panel(page)).toBeVisible();
+});
+
+test('drop uploads files', async ({ page }) => {
+  const server = await serve(page);
+  await openPanel(page);
+  const transfer = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(['abc'], 'dropped.txt'));
+    return data;
+  });
+  await panel(page).dispatchEvent('drop', { dataTransfer: transfer });
+  await expect(uploads(page)).toContainText('dropped.txt');
+  await expect(uploads(page)).toContainText('已完成');
+  expect(actions(server, 'create')[0][1]).toBe('/home/tester/dropped.txt');
+});
+
+test('the editor offers the four settings for SSH, off by default, and saves them', async ({ page }) => {
+  await serve(page);
+  const saved = [];
+  await page.route(ORIGIN + '/api/connections/*', async route => {
+    saved.push(route.request().postDataJSON());
+    await route.fulfill({ json: CONNECTIONS[2] });
+  });
+  await page.getByRole('button', { name: '未啟用 的更多動作', exact: true }).click();
+  await page.getByRole('menuitem', { name: '編輯 未啟用', exact: true }).click();
+  await page.getByText('SSH 檔案傳輸').click();
+  const enable = page.getByRole('checkbox', { name: '啟用檔案傳輸' });
+  await expect(enable).not.toBeChecked();
+  await expect(page.getByLabel('起始目錄')).toHaveAccessibleDescription(/不是安全隔離.*遠端帳號/);
+  await enable.check();
+  await page.getByLabel('起始目錄').fill('/srv/data');
+  await page.getByRole('checkbox', { name: '禁止上傳' }).check();
+  await page.getByRole('button', { name: '儲存', exact: true }).click();
+  await expect.poll(() => saved.length).toBe(1);
+  expect(saved[0].params).toMatchObject({
+    'enable-sftp': 'true', 'sftp-root-directory': '/srv/data', 'sftp-disable-upload': 'true',
+  });
+  expect(saved[0].params).not.toHaveProperty('sftp-disable-download');
+});
+
+for (const scheme of ['dark', 'light']) {
+  for (const [label, viewport] of [['desktop', { width: 1280, height: 900 }], ['360', { width: 360, height: 640 }]]) {
+    test(`layout and axe: ${label} ${scheme}`, async ({ page }, info) => {
+      await page.setViewportSize(viewport);
+      await page.emulateMedia({ colorScheme: scheme });
+      const server = await serve(page, { chunk: ({ offset }) => offset > 0 });
+      server.existing.add('/home/tester/zeta.txt');
+      await openPanel(page);
+      await choose(page, file('a-rather-long-file-name-' + 'x'.repeat(60) + '.tar.gz', 600 * KIB), file('zeta.txt', KIB));
+      await expect(uploads(page)).toContainText('要覆寫遠端的同名檔案嗎？');
+      const box = await panel(page).boundingBox();
+      const bar = await page.locator('#statusbar').boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+      expect(box.y + box.height).toBeLessThanOrEqual(bar.y);
+      for (const target of [page.locator('#files-panel'), page.locator('html')]) {
+        expect(await target.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+      }
+      const results = await new AxeBuilder({ page }).include('#files-panel')
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+      expect(results.violations.map(violation => violation.id)).toEqual([]);
+      await page.screenshot({ path: info.outputPath(`files-${label}-${scheme}.png`) });
+    });
+  }
+}

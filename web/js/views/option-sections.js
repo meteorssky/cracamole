@@ -67,6 +67,24 @@ export const OPTION_SECTIONS = [
     ],
   },
   {
+    id: 'ssh-files',
+    title: 'SSH 檔案傳輸',
+    protocols: ['ssh'],
+    hint: '透過同一條 SSH 連線以 SFTP 上傳與下載。實際能存取哪些檔案，由遠端帳號的權限決定。',
+    fields: [
+      { name: 'enable-sftp', label: '啟用檔案傳輸', type: 'checkbox' },
+      {
+        name: 'sftp-root-directory',
+        label: '起始目錄',
+        type: 'text',
+        placeholder: '留空使用遠端預設目錄',
+        hint: '開啟檔案面板時先顯示的目錄。這不是安全隔離，實際權限由遠端帳號決定。',
+      },
+      { name: 'sftp-disable-upload', label: '禁止上傳', type: 'checkbox' },
+      { name: 'sftp-disable-download', label: '禁止下載', type: 'checkbox' },
+    ],
+  },
+  {
     id: 'rdp-display',
     title: 'RDP 畫面與效能',
     protocols: ['rdp'],

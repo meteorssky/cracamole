@@ -402,6 +402,10 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   const session = {
     connection,
     sysinfo,
+    // Names this tunnel for the file API; known once connected.
+    get fileSessionId() {
+      return tunnel.uuid;
+    },
     get state() {
       return state;
     },
