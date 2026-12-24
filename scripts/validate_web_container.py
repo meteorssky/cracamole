@@ -20,16 +20,19 @@ assert info["HostConfig"]["Memory"] == 1536 * 1024 * 1024
 assert "4822/tcp" not in info["NetworkSettings"]["Ports"]
 docker("exec", container, "sh", "-c", "! command -v java && ! command -v javac && ! command -v psql && ! command -v cargo && ! command -v rustc")
 listeners = []
-for row in docker("exec", container, "cat", "/proc/net/tcp").splitlines()[1:]:
+for row in docker("exec", container, "sh", "-c", "cat /proc/net/tcp; cat /proc/net/tcp6 2>/dev/null || true").splitlines():
     columns = row.split()
     if columns[3] == "0A":
         host, port = columns[1].split(":")
         listeners.append((host, int(port, 16)))
-assert any(host == "0100007F" and port != 8080 for host, port in listeners), listeners
-assert all(host.endswith("7F") or port == 8080 for host, port in listeners), listeners
+assert any(port == 8080 for _, port in listeners), listeners
+# The daemon runs inside the web process and is reached over memory pipes: it has no authentication,
+# so it must not listen anywhere, not even on loopback. 0B00007F is Docker's own DNS (127.0.0.11).
+unexpected = [(host, port) for host, port in listeners if port != 8080 and host != "0B00007F"]
+assert not unexpected, unexpected
 docker("exec", container, "sh", "-c", "set -eu; test $(stat -c %a /data) = 700; test $(stat -c %a /data/connections.json) = 600")
 record = {"java_runtime": False, "postgresql_client": False, "uid": 1000, "pid1": "cracamole-web",
-          "read_only": True, "cap_drop": "ALL", "private_daemon": True, "published_backend": False,
+          "read_only": True, "cap_drop": "ALL", "daemon_listener": False, "published_backend": False,
           "memory_limit_bytes": info["HostConfig"]["Memory"], "image": info["Image"],
           "data_directory_mode": "0700", "connection_file_mode": "0600"}
 output = Path("target/validation/java-free-container.json")
