@@ -16,7 +16,7 @@ use axum::{
 };
 use futures_util::SinkExt;
 use guac_protocol::{Instruction, Parser, MAX_BINARY_FRAME_BYTES};
-use guac_session::{InstructionReader, SessionInput};
+use guac_session::{InstructionReader, SessionInput, SessionLinks};
 use rtc::peer_connection::sdp::RTCSessionDescription;
 use serde::Deserialize;
 use serde_json::json;
@@ -35,7 +35,7 @@ const PIPE_BYTES: usize = 64 * 1024;
 
 async fn open_stream(
     link: &crate::BackendLink,
-    media: Option<tokio::sync::mpsc::Sender<bytes::Bytes>>,
+    links: SessionLinks,
 ) -> Result<BackendStream, String> {
     match link {
         crate::BackendLink::Tcp(address) => {
@@ -43,9 +43,10 @@ async fn open_stream(
                 .await
                 .map_err(|e| e.to_string())?;
             stream.set_nodelay(true).map_err(|e| e.to_string())?;
-            // A TCP daemon has no in-process media channel to hand over; the
-            // sender (if any) is simply dropped, so the daemon-side plugin
-            // sees `has_media() == false` and keeps the classic display path.
+            // A TCP daemon has no in-process channels to hand over; they are
+            // simply dropped, so the daemon-side plugin sees
+            // `has_media() == false` and keeps the classic display path, and
+            // file requests find their channel closed.
             Ok(Box::new(stream))
         }
         crate::BackendLink::Memory(sender) => {
@@ -55,7 +56,7 @@ async fn open_stream(
             // here (replacing Stage 0c's `None`); the web side keeps the
             // receiver in the media registry and pumps it into the RtcSession.
             sender
-                .send((theirs, "web".to_string(), media))
+                .send((theirs, "web".to_string(), links))
                 .await
                 .map_err(|_| "daemon is not running".to_string())?;
             Ok(Box::new(ours))
@@ -206,7 +207,13 @@ pub async fn upgrade(
     // `media_tx` is moved into `connect` (consumed by `open_stream`).
     let backend = match tokio::time::timeout(
         Duration::from_secs(15),
-        connect(&app.backend, &connection.protocol, params, size, media_tx),
+        connect(
+            &app.backend,
+            &connection.protocol,
+            params,
+            size,
+            media_tx.into(),
+        ),
     )
     .await
     {
@@ -425,9 +432,9 @@ async fn connect(
     protocol: &str,
     mut params: BTreeMap<String, String>,
     size: Size,
-    media: Option<tokio::sync::mpsc::Sender<bytes::Bytes>>,
+    links: SessionLinks,
 ) -> Result<Backend, String> {
-    let stream = open_stream(link, media).await?;
+    let stream = open_stream(link, links).await?;
     let (read, mut write) = tokio::io::split(stream);
     let mut reader = InstructionReader::new(read);
     write

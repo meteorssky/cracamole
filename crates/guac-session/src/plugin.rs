@@ -54,6 +54,15 @@ pub trait ProtocolPlugin: Send + Sync + 'static {
         }
     }
 
+    /// Whether `run` answers [`FileRequest`](crate::FileRequest)s. When `false` (the
+    /// default) the session drops the request receiver before the plugin starts, so that
+    /// requesters see a closed channel instead of waiting for a reply nobody will send.
+    /// When `true`, take the receiver with [`SessionCtx::take_files`], and drop it if this
+    /// connection turns out not to offer files.
+    fn handles_files(&self) -> bool {
+        false
+    }
+
     /// Run the session until it ends. Returning `Err` sends an `error` instruction
     /// to the client; `Ok` is a clean disconnect. Must stop when `ctx.cancelled()` fires.
     fn run(&self, ctx: SessionCtx, params: Params) -> BoxFuture<Result<(), SessionError>>;

@@ -4,7 +4,10 @@
 
 use bytes::Bytes;
 use guac_protocol::Instruction;
-use guac_session::{BoxFuture, Params, ProtocolPlugin, SessionCtx, SessionError};
+use guac_session::{
+    BoxFuture, FileError, FileRequest, Params, ProtocolPlugin, SessionCtx, SessionError,
+    SessionLinks,
+};
 use guac_testkit::SimClient;
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,11 +57,7 @@ impl ProtocolPlugin for MediaPlugin {
 /// client over the pipe's other end.
 struct WebSide {
     client: SimClient,
-    streams_tx: tokio::sync::mpsc::Sender<(
-        tokio::io::DuplexStream,
-        String,
-        Option<tokio::sync::mpsc::Sender<Bytes>>,
-    )>,
+    streams_tx: tokio::sync::mpsc::Sender<(tokio::io::DuplexStream, String, SessionLinks)>,
     server: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
@@ -77,7 +76,7 @@ async fn web_side(
     ));
     let (client_side, daemon_side) = tokio::io::duplex(64 * 1024);
     streams_tx
-        .send((daemon_side, "web-test".to_string(), media))
+        .send((daemon_side, "web-test".to_string(), media.into()))
         .await
         .unwrap();
     WebSide {
@@ -155,4 +154,67 @@ async fn media_channel_absent_keeps_session_healthy() {
     drop(side.streams_tx);
     shutdown.cancel();
     side.server.await.unwrap().unwrap();
+}
+
+/// A plugin that answers one `Stat`, to prove `serve_streams` hands the file
+/// channel through to the session.
+struct StatPlugin;
+
+impl ProtocolPlugin for StatPlugin {
+    fn name(&self) -> &'static str {
+        "stat-test"
+    }
+    fn arg_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn handles_files(&self) -> bool {
+        true
+    }
+    fn run(&self, mut ctx: SessionCtx, _params: Params) -> BoxFuture<Result<(), SessionError>> {
+        Box::pin(async move {
+            let mut files = ctx.take_files().expect("file channel");
+            while let Some(request) = files.recv().await {
+                if let FileRequest::Stat { reply, .. } = request {
+                    let _ = reply.send(Err(FileError::NotFound));
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn file_requests_reach_the_plugin_through_serve_streams() {
+    let shutdown = CancellationToken::new();
+    let (streams_tx, streams_rx) = tokio::sync::mpsc::channel(1);
+    let server = tokio::spawn(guacd::serve_streams(
+        streams_rx,
+        Arc::new(guacd::Registry::new().with(StatPlugin)),
+        guacd::ServerConfig::default(),
+        shutdown.clone(),
+    ));
+    let (client_side, daemon_side) = tokio::io::duplex(64 * 1024);
+    let (files, files_rx) = tokio::sync::mpsc::channel(1);
+    let links = SessionLinks {
+        media: None,
+        files: Some(files_rx),
+    };
+    streams_tx
+        .send((daemon_side, "web-test".to_string(), links))
+        .await
+        .unwrap();
+    let mut client = SimClient::new(client_side);
+    client.handshake("stat-test", &[], 800, 600).await;
+
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let path = "/a".to_string();
+    files.send(FileRequest::Stat { path, reply }).await.unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(5), answer).await;
+    assert_eq!(answer.unwrap().unwrap(), Err(FileError::NotFound));
+
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(5), files.closed())
+        .await
+        .expect("file channel closes with the session");
+    server.await.unwrap().unwrap();
 }
