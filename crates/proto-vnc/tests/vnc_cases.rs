@@ -256,6 +256,63 @@ const GREEN: [u8; 3] = [0, 255, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
 const WHITE: [u8; 3] = [255, 255, 255];
 
+#[tokio::test]
+async fn vnc_e_06_refresh_resends_the_screen_without_asking_the_server() {
+    for read_only in ["false", "true"] {
+        let (second_half, rest) = tokio::sync::oneshot::channel::<()>();
+        let (done, finished) = tokio::sync::oneshot::channel::<()>();
+        let (port, server) = mock(|mut s| async move {
+            open_none(&mut s, 8, 4).await;
+            read_setup(&mut s).await;
+            let red: Vec<u8> = std::iter::repeat_n(px32(RED), 32).flatten().collect();
+            s.write_all(&update(&[rect(0, 0, 8, 4, 0, &red)]))
+                .await
+                .unwrap();
+            read_client_message(&mut s).await;
+            // Half of the next message; the refresh arrives while it is being read.
+            let blue: Vec<u8> = std::iter::repeat_n(px32(BLUE), 32).flatten().collect();
+            let next = update(&[rect(0, 0, 8, 4, 0, &blue)]);
+            rest.await.unwrap();
+            s.write_all(&next[..20]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            s.write_all(&next[20..]).await.unwrap();
+            assert_eq!(read_client_message(&mut s).await[..2], [3, 1]);
+            finished.await.unwrap();
+            let more = tokio::time::timeout(Duration::from_millis(200), s.read_u8()).await;
+            assert!(more.is_err(), "a refresh must not ask the server: {more:?}");
+        })
+        .await;
+        let mut rig = connect(port, &[("read-only", read_only)]).await;
+        rig.pump_until("first update", |r| r.pixel(7, 3) == RED)
+            .await;
+
+        // Forget the picture, as a client that failed to decode it would.
+        let forget = |rig: &mut Rig| {
+            rig.replay = DisplayReplay::new();
+            rig.replay.apply(&Instruction::new("size", ["0", "8", "4"]));
+        };
+        let refresh = || Instruction::new("refresh", Vec::<String>::new());
+        forget(&mut rig);
+        for _ in 0..3 {
+            rig.client.send(refresh()).await.unwrap();
+        }
+        rig.pump_until("static screen again", |r| {
+            r.pixel(0, 0) == RED && r.pixel(7, 3) == RED
+        })
+        .await;
+
+        second_half.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        rig.client.send(refresh()).await.unwrap();
+        rig.pump_until("interrupted update intact", |r| {
+            r.pixel(0, 0) == BLUE && r.pixel(7, 3) == BLUE
+        })
+        .await;
+        done.send(()).unwrap();
+        server.await.unwrap();
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Authentication
 // ---------------------------------------------------------------------------------------------

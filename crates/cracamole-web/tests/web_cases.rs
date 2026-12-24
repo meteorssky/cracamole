@@ -932,11 +932,12 @@ impl ProtocolPlugin for Spy {
             }
             ctx.tx.sync().await?;
             while let Some(event) = ctx.events.recv().await {
-                if let InputEvent::Key { keysym, .. } = event {
-                    ctx.tx
-                        .send(Instruction::new("log", [keysym.to_string()]))
-                        .await?;
-                }
+                let seen = match event {
+                    InputEvent::Key { keysym, .. } => keysym.to_string(),
+                    InputEvent::Refresh => "refresh".to_string(),
+                    _ => continue,
+                };
+                ctx.tx.send(Instruction::new("log", [seen])).await?;
             }
             Ok(())
         })
@@ -1102,6 +1103,34 @@ async fn web_tunnel_auth_origin_server_owned_parameters_ping_and_logout() {
         }
     }
     assert!(seen_uuid);
+    // `refresh` reaches the session; `diag` stays in the web server, and a malformed one must
+    // not end the tunnel.
+    for instruction in [
+        Instruction::new("diag", ["stalled", "0", "10000", "3"]),
+        Instruction::new("diag", ["nonsense", "9", "-1"]),
+        Instruction::new("diag", Vec::<String>::new()),
+        Instruction::new("refresh", Vec::<String>::new()),
+    ] {
+        let text = String::from_utf8(instruction.encode()).unwrap();
+        socket.send(Message::Text(text.into())).await.unwrap();
+    }
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(text) = message {
+            parser.feed(text.as_bytes()).unwrap();
+            let mut refreshed = false;
+            while let Some(i) = parser.next_instruction() {
+                refreshed |= i.opcode == "log" && i.args == ["refresh"];
+            }
+            if refreshed {
+                break;
+            }
+        }
+    }
     socket
         .send(Message::Text("0.,4.ping,3.123;".into()))
         .await

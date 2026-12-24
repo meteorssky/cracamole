@@ -1,6 +1,10 @@
+use crate::backlog::Backlog;
 use crate::clipboard::Clipboards;
 use crate::reader::SessionInput;
-use crate::{ClientCaps, Handshake, InstructionReader, ProtocolPlugin, SessionError};
+use crate::{
+    ClientCaps, Handshake, InstructionReader, ProtocolPlugin, SessionError, LAG_GIVE_UP,
+    SYNC_INFLIGHT_LIMIT,
+};
 use base64::Engine;
 use bytes::Bytes;
 use guac_display::{Display, FlushItem};
@@ -39,10 +43,22 @@ impl Default for SessionConfig {
 /// Input from the client, already decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputEvent {
-    Mouse { x: i32, y: i32, mask: u32 },
-    Key { keysym: u32, pressed: bool },
-    Resize { width: u32, height: u32 },
+    Mouse {
+        x: i32,
+        y: i32,
+        mask: u32,
+    },
+    Key {
+        keysym: u32,
+        pressed: bool,
+    },
+    Resize {
+        width: u32,
+        height: u32,
+    },
     Clipboard(String),
+    /// The client lost part of the picture: mark the whole framebuffer dirty and send it again.
+    Refresh,
 }
 
 struct SyncState {
@@ -53,6 +69,15 @@ struct SyncState {
 /// Unanswered `sync` timestamps kept per session. Far above any limit passed to
 /// [`SessionTx::wait_lag`]; it only bounds memory when a client never answers.
 const MAX_PENDING_SYNCS: usize = 64;
+
+/// How often a stall that goes on is logged again.
+const STALL_REPEAT: Duration = Duration::from_secs(5 * 60);
+
+/// The client stopped answering `sync`; times are milliseconds since the session started.
+struct Stall {
+    since: u64,
+    logged: u64,
+}
 
 /// Which `sync` timestamps were sent and which the client has answered.
 ///
@@ -68,9 +93,47 @@ struct SyncLedger {
     acked: u64,
     /// Sent and not yet settled, oldest first.
     pending: VecDeque<u64>,
+    /// Set from the first lag check that gave up until the client has caught up.
+    stall: Option<Stall>,
 }
 
 impl SyncLedger {
+    /// Whether more syncs are unanswered than the lag valve allows.
+    fn behind(&self) -> bool {
+        self.blocking(SYNC_INFLIGHT_LIMIT as usize).is_some()
+    }
+
+    /// A lag check that started waiting at `since` gave up at `now`. Returns how long the client
+    /// has been stalled when that is worth logging: once at the start, then every
+    /// [`STALL_REPEAT`].
+    fn gave_up(&mut self, since: u64, now: u64) -> Option<Duration> {
+        if !self.behind() {
+            return None; // answered just as the timer fired
+        }
+        let repeat = STALL_REPEAT.as_millis() as u64;
+        let since = match &mut self.stall {
+            Some(stall) if now.saturating_sub(stall.logged) < repeat => return None,
+            Some(stall) => {
+                stall.logged = now;
+                stall.since
+            }
+            None => {
+                self.stall = Some(Stall { since, logged: now });
+                since
+            }
+        };
+        Some(Duration::from_millis(now.saturating_sub(since)))
+    }
+
+    /// Called after an answer arrived: the length of the stall it ended, if it ended one.
+    fn recovered(&mut self, now: u64) -> Option<Duration> {
+        if self.behind() {
+            return None;
+        }
+        let stall = self.stall.take()?;
+        Some(Duration::from_millis(now.saturating_sub(stall.since)))
+    }
+
     /// Record a `sync` sent at `now` and return the timestamp it must carry.
     fn send(&mut self, now: u64) -> u64 {
         self.sent = now.max(self.sent + 1);
@@ -292,6 +355,21 @@ impl SessionTx {
         }
     }
 
+    /// A lag check that started at `since` gave up without an answer.
+    pub(crate) fn note_lag_give_up(&self, since: Instant) {
+        let since = since.duration_since(self.sync.start).as_millis() as u64;
+        let now = self.sync.start.elapsed().as_millis() as u64;
+        let mut stalled = None;
+        self.sync.ledger.send_if_modified(|ledger| {
+            stalled = ledger.gave_up(since, now);
+            false
+        });
+        if let Some(total) = stalled {
+            let total = Duration::from_secs(total.as_secs().max(LAG_GIVE_UP.as_secs()));
+            tracing::warn!("client did not acknowledge frames for {total:?}; continuing");
+        }
+    }
+
     pub async fn cancelled(&self) {
         self.cancel.cancelled().await
     }
@@ -328,14 +406,39 @@ async fn read_loop<R: AsyncRead + Unpin>(
 ) -> Result<(), SessionError> {
     let mut clipboards = Clipboards::new(max_clipboard);
     let b64 = base64::engine::general_purpose::STANDARD;
+    // Events the plugin has not taken yet. When it is not receiving, keep reading so that `sync`
+    // and `disconnect` still get through; a full backlog stops the reading again.
+    let mut held = Backlog::new(max_clipboard);
     loop {
-        let next = match clipboards.deadline() {
-            Some(deadline) => tokio::time::timeout_at(deadline, reader.read())
-                .await
-                .map_err(|_| {
-                    SessionError::plugin(Status::ClientTimeout, "Clipboard stream expired.")
-                })??,
-            None => reader.read().await?,
+        let deadline = clipboards.deadline();
+        // `InstructionReader::read` is cancel-safe, so losing this `select!` drops no input: its
+        // only await is `AsyncReadExt::read`, which has read nothing if cancelled, and the bytes
+        // it returned earlier are already kept in the reader's parser and queue.
+        let read = async {
+            match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, reader.read())
+                    .await
+                    .map_err(|_| {
+                        SessionError::plugin(Status::ClientTimeout, "Clipboard stream expired.")
+                    })?,
+                None => reader.read().await,
+            }
+        };
+        let next = tokio::select! {
+            biased;
+            permit = events.reserve(), if !held.is_empty() => {
+                match permit {
+                    Ok(permit) => {
+                        if let Some(event) = held.pop() {
+                            permit.send(event);
+                        }
+                    }
+                    // Plugin no longer listens to events; keep draining input for sync/disconnect.
+                    Err(_) => held.clear(),
+                }
+                continue;
+            }
+            next = read, if held.has_room() => next?,
         };
         let Some(input) = next else {
             return Ok(());
@@ -355,7 +458,21 @@ async fn read_loop<R: AsyncRead + Unpin>(
             "disconnect" => return Ok(()),
             "sync" => {
                 if let Some(timestamp) = int(0).and_then(|t| u64::try_from(t).ok()) {
-                    sync.ledger.send_if_modified(|ledger| ledger.ack(timestamp));
+                    let now = sync.start.elapsed().as_millis() as u64;
+                    let mut recovered = None;
+                    sync.ledger.send_if_modified(|ledger| {
+                        let answered = ledger.ack(timestamp);
+                        if answered {
+                            recovered = ledger.recovered(now);
+                        }
+                        answered
+                    });
+                    if let Some(total) = recovered {
+                        tracing::info!(
+                            "client acknowledges frames again after a {}s stall",
+                            total.as_secs()
+                        );
+                    }
                 }
                 None
             }
@@ -406,6 +523,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 }
                 None => None,
             },
+            "refresh" => Some(InputEvent::Refresh),
             "nop" | "ack" => None,
             "sysinfo" if sysinfo.is_some() => {
                 let open = match ins.args.first().map(String::as_str) {
@@ -424,10 +542,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
         };
         if let Some(ev) = ev {
-            if events.send(ev).await.is_err() {
-                // Plugin no longer listens to events; keep draining input for sync/disconnect.
-                continue;
-            }
+            held.push(ev);
         }
     }
 }
@@ -651,6 +766,46 @@ mod tests {
         assert!(!ledger.ack(20), "repeated");
         assert!(!ledger.ack(10), "out of order");
         assert_eq!(ledger.blocking(0), None);
+    }
+
+    #[test]
+    fn a_stall_is_reported_at_its_start_then_every_five_minutes_until_answered() {
+        let mut ledger = SyncLedger::default();
+        for now in [1, 2, 3, 4] {
+            ledger.send(now);
+        }
+        let secs = |d: Option<Duration>| d.map(|d| d.as_secs());
+        assert_eq!(secs(ledger.gave_up(0, 10_000)), Some(10));
+        // Further lag checks give up every ten seconds; they stay quiet.
+        for now in (20_000..310_000).step_by(10_000) {
+            ledger.send(now);
+            assert_eq!(ledger.gave_up(now - 10_000, now), None, "at {now}");
+        }
+        assert_eq!(secs(ledger.gave_up(300_000, 310_000)), Some(310));
+        assert_eq!(ledger.gave_up(310_000, 320_000), None);
+        assert_eq!(secs(ledger.gave_up(600_000, 610_000)), Some(610));
+
+        // An answer that leaves the client too far behind is not a recovery.
+        assert!(ledger.ack(1));
+        assert_eq!(ledger.recovered(620_000), None);
+        let newest = ledger.sent;
+        assert!(ledger.ack(newest));
+        assert_eq!(secs(ledger.recovered(700_000)), Some(700));
+        assert_eq!(ledger.recovered(700_001), None, "reported once");
+
+        // The next stall starts over.
+        for now in [800_000, 800_001, 800_002, 800_003] {
+            ledger.send(now);
+        }
+        assert_eq!(secs(ledger.gave_up(801_000, 811_000)), Some(10));
+    }
+
+    #[test]
+    fn no_stall_without_unanswered_syncs() {
+        let mut ledger = SyncLedger::default();
+        ledger.send(1);
+        assert_eq!(ledger.gave_up(0, 10_000), None);
+        assert_eq!(ledger.recovered(10_000), None);
     }
 
     #[test]

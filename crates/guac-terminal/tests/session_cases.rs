@@ -309,6 +309,40 @@ async fn ts_07_read_only_blocks_keys_and_paste() {
     assert!(got.is_err(), "read-only must not forward input: {got:?}");
 }
 
+#[tokio::test]
+async fn ts_refresh_resends_the_whole_screen_even_when_read_only() {
+    for read_only in ["false", "true"] {
+        let mut r = start(&[("read-only", read_only)], None, true).await;
+        r.frame().await;
+        r.remote_tx.send(b"\x1b[?25lHello".to_vec()).await.unwrap();
+        r.frame().await;
+        let screen = |replay: &DisplayReplay| -> Vec<Option<[u8; 4]>> {
+            (0..384)
+                .flat_map(|y| (0..640).map(move |x| (x, y)))
+                .map(|(x, y)| replay.pixel(0, x, y))
+                .collect()
+        };
+        let before = screen(&r.replay);
+        // Forget the picture, as a client that failed to decode it would.
+        r.replay = DisplayReplay::new();
+        r.replay
+            .apply(&Instruction::new("size", ["0", "640", "384"]));
+        for _ in 0..3 {
+            r.client
+                .send(Instruction::new("refresh", Vec::<String>::new()))
+                .await
+                .unwrap();
+        }
+        let resent = tokio::time::timeout(Duration::from_secs(3), async {
+            while screen(&r.replay) != before {
+                r.frame().await;
+            }
+        })
+        .await;
+        assert!(resent.is_ok(), "read-only={read_only}");
+    }
+}
+
 struct LoginFilter {
     seen: String,
 }

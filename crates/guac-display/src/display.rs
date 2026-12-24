@@ -186,6 +186,13 @@ impl Display {
         self.mark_dirty(Rect::new(0, 0, w, h));
     }
 
+    /// Send the whole framebuffer again on the next flush (the client lost part of it).
+    pub fn mark_all_dirty(&mut self) {
+        // Pending copies would only move pixels that are about to be overwritten.
+        self.copies.clear();
+        self.mark_dirty(Rect::new(0, 0, self.w, self.h));
+    }
+
     pub fn mark_dirty(&mut self, r: Rect) {
         let r = r.clip_to(self.w, self.h);
         if r.is_empty() {
