@@ -229,6 +229,11 @@ mod tests {
                 .await
                 .unwrap(),
             store: crate::store::Store::open(dir.path().into()).await.unwrap(),
+            keys: crate::store::keys::KeyStore::open(dir.path().into())
+                .await
+                .unwrap(),
+            key_writes: tokio::sync::Mutex::new(()),
+            key_parses: Arc::new(tokio::sync::Semaphore::new(1)),
             backend: "127.0.0.1:1"
                 .parse::<std::net::SocketAddr>()
                 .unwrap()

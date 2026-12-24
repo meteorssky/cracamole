@@ -5,6 +5,8 @@ mod auth;
 /// Startup environment parsing (the WebRTC switch and TURN relay); see
 /// [`WebRtcConfig`].
 mod config;
+/// `/api/keys`: the SSH private key vault.
+mod keys;
 /// Phase 3 Stage 0d: the daemon→browser H.264 media path (registry, entry and
 /// pump) that connects the Stage 0c media channel to the Stage 0b `RtcSession`.
 pub mod media;
@@ -24,7 +26,7 @@ use axum::{
     http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -84,6 +86,11 @@ pub struct WebConfig {
 struct App {
     auth: auth::Auth,
     store: store::Store,
+    keys: store::keys::KeyStore,
+    /// Serializes "check name/count, then write" for the key vault.
+    key_writes: tokio::sync::Mutex<()>,
+    /// Bounds concurrent private key decryption (a deliberately slow KDF).
+    key_parses: Arc<Semaphore>,
     backend: BackendLink,
     tunnels: Arc<Semaphore>,
     probes: Arc<Semaphore>,
@@ -177,6 +184,19 @@ impl IntoResponse for ApiError {
     }
 }
 fn storage_error(error: std::io::Error) -> ApiError {
+    // `Store::save` reports a rejected key reference this way.
+    if error.kind() == std::io::ErrorKind::InvalidInput {
+        if let Some(invalid) = error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<store::Invalid>())
+        {
+            return ApiError {
+                status: StatusCode::BAD_REQUEST,
+                message: invalid.message,
+                field: Some(invalid.field),
+            };
+        }
+    }
     tracing::error!("connection storage failed: {error}");
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "無法保存連線設定")
 }
@@ -184,9 +204,14 @@ fn storage_error(error: std::io::Error) -> ApiError {
 pub async fn router(config: WebConfig) -> Result<Router, String> {
     let app = Arc::new(App {
         auth: auth::Auth::new(config.username, config.password, config.secure_cookie).await?,
-        store: store::Store::open(config.data_dir)
+        store: store::Store::open(config.data_dir.clone())
             .await
             .map_err(|e| e.to_string())?,
+        keys: store::keys::KeyStore::open(config.data_dir)
+            .await
+            .map_err(|e| e.to_string())?,
+        key_writes: tokio::sync::Mutex::new(()),
+        key_parses: Arc::new(Semaphore::new(keys::MAX_CONCURRENT_KEY_PARSES)),
         backend: config.backend,
         tunnels: Arc::new(Semaphore::new(32)),
         probes: Arc::new(Semaphore::new(4)),
@@ -227,6 +252,8 @@ pub async fn router(config: WebConfig) -> Result<Router, String> {
         )
         .route("/api/connections/{id}/host-key", post(trust::host_key))
         .route("/api/identity-probe", post(trust::draft_identity))
+        .route("/api/keys", get(keys::list).post(keys::create))
+        .route("/api/keys/{id}", put(keys::update).delete(keys::remove))
         .route("/api/logs", get(get_logs))
         .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(middleware::from_fn(security_headers))
