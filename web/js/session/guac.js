@@ -1,6 +1,7 @@
 // Session adapter: assembles the Guacamole client and exposes a Session. The
 // rest of the app never sees Guacamole values. The binary-frame tunnel lives in
 // tunnel.js and the H.264 WebRTC media path (Phase 3 Stage 0e) in webrtc.js.
+import { guardDisplay } from './decode.js';
 import { createHealth } from './health.js';
 import { MODIFIER_KEYSYMS } from './keys.js';
 import { classify } from './reasons.js';
@@ -81,6 +82,12 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   const client = new Guacamole.Client(tunnel);
   const sysinfo = attachSysinfo(tunnel);
   const display = client.getDisplay();
+  // Before any frame is drawn: an image that cannot be decoded must not stop the display.
+  const guard = guardDisplay({
+    display,
+    send: (...elements) => tunnel.sendMessage(...elements),
+    connected: () => !disposed && state === 'connected',
+  });
   drawBinaryFrame = frame => {
     const layer = display.getDefaultLayer();
     // Same COMP_OVER (0xE) channel mask the text path sets before each img.
@@ -113,6 +120,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     onSyncAnswer: () => health.drawn(),
     onTick: () => {
       if (state !== 'connected') return;
+      guard.tick();
       const level = health.update({ latency: stats.latency(), hidden: document.hidden });
       if (level === healthLevel) return;
       healthLevel = level;
@@ -287,6 +295,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
       // the reopen it triggers) never runs inside it.
       if (mediaPath) queueMicrotask(startWebRTCAttempt);
     } else if (clientState === Guacamole.Client.State.DISCONNECTED) {
+      guard.stop();
       setState('closed', classify({ wasConnected, userInitiated, failure }));
     }
   };
@@ -461,6 +470,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
       disposed = true;
       resizeObserver.disconnect();
       stats.stop();
+      guard.stop();
       mount.removeEventListener('focus', onMountFocus);
       mount.removeEventListener('focusout', onFocusOut);
       mount.removeEventListener('keydown', onKeyDown, true);
