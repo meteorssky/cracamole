@@ -4,6 +4,7 @@
 
 mod backlog;
 mod error;
+mod files;
 mod handshake;
 mod net;
 mod pacing;
@@ -13,6 +14,10 @@ mod reader;
 mod session;
 
 pub use error::SessionError;
+pub use files::{
+    FileEntry, FileError, FileKind, FileRead, FileReply, FileRequest, Listing, SessionLinks,
+    WriteChunk,
+};
 pub use handshake::{handshake, ClientCaps, Handshake, HANDSHAKE_TIMEOUT};
 pub use net::connect_tcp;
 pub use pacing::{sync_and_check_lag, FramePacer, LAG_GIVE_UP, SYNC_INFLIGHT_LIMIT, SYNC_INTERVAL};

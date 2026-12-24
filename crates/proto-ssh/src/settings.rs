@@ -59,9 +59,6 @@ impl SshSettings {
             .and_then(|s| s.trim().parse::<u16>().ok().filter(|&n| n > 0))
             .unwrap_or(DEFAULT_PORT);
         let mut warnings = vec![];
-        if p.get_bool("enable-sftp") {
-            warnings.push("\"enable-sftp\" is not supported yet and is ignored".into());
-        }
         if p.get("recording-path").is_some() || p.get("typescript-path").is_some() {
             warnings.push("session recording is not supported yet and is ignored".into());
         }

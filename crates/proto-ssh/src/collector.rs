@@ -119,7 +119,7 @@ struct Collector<H: client::Handler> {
 
 /// Close without waiting for the peer. The read half goes first so that pending messages cannot
 /// block the connection loop we are asking to send the close.
-async fn close(channel: Channel<Msg>) {
+pub(crate) async fn close(channel: Channel<Msg>) {
     let (read, write) = channel.split();
     drop(read);
     let _ = timeout(Duration::from_secs(2), async {
