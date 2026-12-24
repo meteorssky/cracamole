@@ -5,6 +5,7 @@ import { guardDisplay } from './decode.js';
 import { createHealth } from './health.js';
 import { MODIFIER_KEYSYMS } from './keys.js';
 import { classify } from './reasons.js';
+import { watchSuspension } from './suspend.js';
 import { createStats } from './stats.js';
 import { attachSysinfo, sysinfoEnabled } from './sysinfo.js';
 import { encodeClipboard, receiveClipboard, sendClipboard } from './text.js';
@@ -115,10 +116,13 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   // Re-fit when the remote display changes size (server-side resize).
   display.onresize = fitDisplay;
   const health = createHealth();
+  const suspension = watchSuspension();
+  let suspended = false; // the tunnel failed because the page was suspended
   let healthLevel = null;
   const stats = createStats({
     onSyncAnswer: () => health.drawn(),
     onTick: () => {
+      suspension.tick();
       if (state !== 'connected') return;
       guard.tick();
       const level = health.update({ latency: stats.latency(), hidden: document.hidden });
@@ -282,7 +286,11 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     client.disconnect();
   }
   client.onerror = fail;
-  tunnel.onerror = fail;
+  // Only a broken tunnel can be blamed on a suspension, never an error the server reported.
+  tunnel.onerror = error => {
+    if (!failure) suspended = wasConnected && suspension.recent();
+    fail(error);
+  };
   tunnel.onstatechange = tunnelState => {
     health.setUnstable(tunnelState === Guacamole.Tunnel.State.UNSTABLE);
     if (tunnelState === Guacamole.Tunnel.State.CLOSED) client.disconnect();
@@ -296,7 +304,8 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
       if (mediaPath) queueMicrotask(startWebRTCAttempt);
     } else if (clientState === Guacamole.Client.State.DISCONNECTED) {
       guard.stop();
-      setState('closed', classify({ wasConnected, userInitiated, failure }));
+      suspension.stop();
+      setState('closed', classify({ wasConnected, userInitiated, failure, suspended }));
     }
   };
   client.onclipboard = (stream, mimetype) => {
@@ -471,6 +480,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
       resizeObserver.disconnect();
       stats.stop();
       guard.stop();
+      suspension.stop();
       mount.removeEventListener('focus', onMountFocus);
       mount.removeEventListener('focusout', onFocusOut);
       mount.removeEventListener('keydown', onKeyDown, true);
