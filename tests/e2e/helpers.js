@@ -182,11 +182,18 @@ async function addConnection(page, name, protocol, host = 'backend', port = '', 
 // Card actions live in the card's "⋯" menu; `label` is the menu item's accessible name.
 async function cardAction(page, name, label, { card = page } = {}) {
   const trigger = card.getByRole('button', { name: `${name} 的更多動作`, exact: true });
-  // Scrolling the list closes the menu, and the scroll event arrives a frame late: let it pass first.
-  await trigger.scrollIntoViewIfNeeded();
-  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await trigger.click();
-  await page.getByRole('menuitem', { name: label, exact: true }).click();
+  const item = page.getByRole('menuitem', { name: label, exact: true });
+  // Right after a save the list is drawn again, which replaces the card and closes its menu, so an
+  // interrupted attempt starts over. Nothing is repeated once the menu item has been clicked.
+  await expect(async () => {
+    if (!await item.isVisible()) {
+      // Scrolling the list closes the menu, and the scroll event arrives a frame late: let it pass first.
+      await trigger.scrollIntoViewIfNeeded({ timeout: 5000 });
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await trigger.click({ timeout: 5000 });
+    }
+    await item.click({ timeout: 2000 });
+  }).toPass({ timeout: 30000 });
 }
 
 // Toolbar actions that live in the "more" menu.
