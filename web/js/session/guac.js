@@ -1,6 +1,7 @@
 // Session adapter: assembles the Guacamole client and exposes a Session. The
 // rest of the app never sees Guacamole values. The binary-frame tunnel lives in
 // tunnel.js and the H.264 WebRTC media path (Phase 3 Stage 0e) in webrtc.js.
+import { createHealth } from './health.js';
 import { MODIFIER_KEYSYMS } from './keys.js';
 import { classify } from './reasons.js';
 import { createStats } from './stats.js';
@@ -55,13 +56,15 @@ function keyboardFor(element) {
  * @param {(state:'connecting'|'connected'|'closed', info?:object) => void} options.onState
  * @param {(text:string) => void} options.onClipboard
  * @param {(modifiers:{ctrl:boolean, alt:boolean}) => void} options.onModifiers
+ * @param {(level:null|'network'|'stalled') => void} [options.onHealth]  the connection got into
+ *     trouble or recovered; called on changes only
  * @param {boolean} [options.webrtc=true]  attempt the H.264 WebRTC media path once
  *     connected (RDP and VNC — the protocols with a media channel)
  * @param {() => void} [options.onRetryWithoutWebrtc]  WebRTC failed; the caller reopens
  *     the same connection with webrtc:false (the classic JPEG/PNG path)
  */
 export function createSession({ connection, mount, onState, onClipboard, onModifiers, onEscape,
-  onClipboardError = () => {}, webrtc: webrtcEnabled = true, onRetryWithoutWebrtc }) {
+  onClipboardError = () => {}, onHealth = () => {}, webrtc: webrtcEnabled = true, onRetryWithoutWebrtc }) {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
   // Image bands arrive as WebSocket binary messages (raw PNG/JPEG, no
   // base64); the tunnel decodes each frame and hands it to drawBinaryFrame,
@@ -104,7 +107,18 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   };
   // Re-fit when the remote display changes size (server-side resize).
   display.onresize = fitDisplay;
-  const stats = createStats();
+  const health = createHealth();
+  let healthLevel = null;
+  const stats = createStats({
+    onSyncAnswer: () => health.drawn(),
+    onTick: () => {
+      if (state !== 'connected') return;
+      const level = health.update({ latency: stats.latency(), hidden: document.hidden });
+      if (level === healthLevel) return;
+      healthLevel = level;
+      onHealth(level);
+    },
+  });
   client.onsync = () => stats.frame();
   const host = document.createElement('div');
   host.className = 'display-host';
@@ -262,6 +276,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   client.onerror = fail;
   tunnel.onerror = fail;
   tunnel.onstatechange = tunnelState => {
+    health.setUnstable(tunnelState === Guacamole.Tunnel.State.UNSTABLE);
     if (tunnelState === Guacamole.Tunnel.State.CLOSED) client.disconnect();
   };
   client.onstatechange = clientState => {
@@ -424,6 +439,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     stats() {
       return {
         ...stats.snapshot(),
+        health: healthLevel,
         width: display.getWidth(),
         height: display.getHeight(),
         mountWidth: mount.clientWidth,
