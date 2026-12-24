@@ -248,7 +248,7 @@ for (const protocol of ['ssh', 'telnet']) {
       await page.keyboard.press('Enter');
       await expect.poll(() => remoteFile(`${prefix}-idle`)).toBe(marker);
     }
-    await page.keyboard.type(`vim -Nu NONE -n ${prefix}-vim`);
+    await page.keyboard.type(`vim -Nu NONE -n ${prefix}-vim; printf done > ${prefix}-vim-exit`);
     await page.keyboard.press('Enter');
     await page.waitForTimeout(1000);
     await page.keyboard.type('i' + marker);
@@ -256,6 +256,8 @@ for (const protocol of ['ssh', 'telnet']) {
     await page.keyboard.type(':wq');
     await page.keyboard.press('Enter');
     await expect.poll(() => remoteFile(`${prefix}-vim`)).toBe(`${marker}\n`);
+    // The file is written before vim exits, and vim discards keys typed while it restores the terminal.
+    await expect.poll(() => remoteFile(`${prefix}-vim-exit`)).toBe('done');
     await page.keyboard.type(`stty size > ${prefix}-size-before`);
     await page.keyboard.press('Enter');
     await expect.poll(() => remoteFile(`${prefix}-size-before`)).toMatch(/^\d+ \d+\r?\n$/);

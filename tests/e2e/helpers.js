@@ -177,7 +177,11 @@ async function addConnection(page, name, protocol, host = 'backend', port = '', 
 
 // Card actions live in the card's "⋯" menu; `label` is the menu item's accessible name.
 async function cardAction(page, name, label, { card = page } = {}) {
-  await card.getByRole('button', { name: `${name} 的更多動作`, exact: true }).click();
+  const trigger = card.getByRole('button', { name: `${name} 的更多動作`, exact: true });
+  // Scrolling the list closes the menu, and the scroll event arrives a frame late: let it pass first.
+  await trigger.scrollIntoViewIfNeeded();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await trigger.click();
   await page.getByRole('menuitem', { name: label, exact: true }).click();
 }
 
