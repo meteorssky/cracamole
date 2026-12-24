@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="/assets/css/components/toast.css">
   <link rel="stylesheet" href="/assets/css/components/keybar.css">
   <link rel="stylesheet" href="/assets/css/components/banner.css">
+  <link rel="stylesheet" href="/assets/css/components/health.css">
   <script type="module" src="/assets/js/main.js"></script>
 </head>
 <body>
@@ -118,6 +119,13 @@
           </svg>
           <p class="stats__note">延遲為瀏覽器到 cracamole 服務的往返時間，不含服務到遠端主機的路徑。</p>
         </section>
+        <div class="health" role="status" aria-label="連線警告">
+          <div id="health-box" class="health__box" hidden>
+            <strong id="health-title" class="health__title"></strong>
+            <p id="health-detail" class="health__detail"></p>
+            <button id="health-reconnect" class="btn btn--small" type="button">重新連線</button>
+          </div>
+        </div>
         <div id="terminal" class="terminal" tabindex="0" role="group" aria-label="遠端終端機">
           <div id="terminal-placeholder" class="empty">
             <img class="brand__hero" src="/assets/logo-emblem.png" alt="" width="64" height="64">
