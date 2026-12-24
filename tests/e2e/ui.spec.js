@@ -149,6 +149,8 @@ test('ui: pinned hosts and collapsed groups persist, while search expands matchi
   await cardAction(page, name, `取消釘選 ${name}`);
   await page.getByText(`${group}（1）`).click();
   await expect(page.getByRole('button', { name: `連線 ${name}`, exact: true })).toBeHidden();
+  // The browser reports the toggle asynchronously; reloading before it is saved would lose it.
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('cracamole-collapsed-groups-v2'))).toContain(group);
   await page.reload();
   await expect(page.getByRole('button', { name: `連線 ${name}`, exact: true })).toBeHidden();
   await page.getByRole('searchbox', { name: '搜尋連線' }).fill(name);

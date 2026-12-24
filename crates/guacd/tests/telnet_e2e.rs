@@ -43,6 +43,7 @@ async fn tel_legacy_encoding_covers_split_prompts_credentials_and_input() {
         stream.write_all(b"OK\r\n").await.unwrap();
         let _ = login_ready.send(());
         read_until(&mut stream, &mut acc, &expected).await;
+        stream // keep the connection open until the client has finished
     });
     let mut client = SimClient::new(TcpStream::connect(gaddr).await.unwrap());
     client
@@ -264,9 +265,9 @@ async fn tel_s_01_full_login_session_over_real_sockets() {
     loop {
         let i = c.recv().await.expect("expected disconnect before EOF");
         if i.opcode == "sync" {
-            c.send(Instruction::new("sync", [i.args[0].clone()]))
-                .await
-                .unwrap();
+            // The session may already have closed its side; only the
+            // disconnect instruction matters here.
+            let _ = c.send(Instruction::new("sync", [i.args[0].clone()])).await;
         }
         if i.opcode == "disconnect" {
             break;
@@ -357,6 +358,7 @@ async fn tel_s_05_binary_safe_and_iac_escaping_both_ways() {
         let mut acc = vec![];
         read_until(&mut s, &mut acc, "ÿ".as_bytes()).await;
         assert!(!acc.contains(&IAC), "no stray IAC on the wire: {acc:?}");
+        s // keep the connection open until the client has finished
     });
     let mut c = SimClient::new(TcpStream::connect(gaddr).await.unwrap());
     c.handshake(
@@ -391,7 +393,7 @@ async fn tel_s_06_resize_is_sent_as_naws() {
         // after the client resizes, a fresh NAWS arrives
         read_until(&mut s, &mut acc, &[IAC, SB, 31]).await;
         read_until(&mut s, &mut acc, &[IAC, SE]).await;
-        acc
+        (acc, s) // keep the connection open until the client has finished
     });
     let mut c = SimClient::new(TcpStream::connect(gaddr).await.unwrap());
     c.handshake(
@@ -407,7 +409,7 @@ async fn tel_s_06_resize_is_sent_as_naws() {
         .await
         .unwrap();
     drain_frames(&mut c, &mut rp, 300).await;
-    let naws = srv.await.unwrap();
+    let (naws, _s) = srv.await.unwrap();
     let i = naws.windows(3).position(|w| w == [IAC, SB, 31]).unwrap();
     let cols = u16::from_be_bytes([naws[i + 3], naws[i + 4]]);
     let rows = u16::from_be_bytes([naws[i + 5], naws[i + 6]]);
