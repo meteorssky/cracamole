@@ -101,8 +101,7 @@ async function login(page, { fresh = false } = {}) {
 }
 
 // Number of "inked" (bright) pixels in the terminal, or in `clip` (a page-coordinate rectangle).
-// The status bar floats over the bottom of the stage, so a plain element screenshot of #terminal
-// would count its buttons as remote output; stop the default area at the bar's top edge.
+// Stop the default area just above the status bar so its top border never counts as remote output.
 async function terminalClip(page) {
   const box = await page.locator('#terminal').boundingBox();
   const bar = page.locator('#statusbar');
