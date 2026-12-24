@@ -129,7 +129,7 @@ test('rdp: a certificate that differs from the trusted one is refused with a war
   await expect(overlay).toContainText('憑證已變更', { timeout: 60000 });
   await expect(overlay).toContainText('中途攔截');
   await expect(overlay.getByRole('button', { name: '信任這張憑證並重新連線' })).toBeHidden();
-  await expect(page.locator('#terminal-status')).toHaveText('連線失敗');
+  await expect(page.locator('#terminal-status')).toHaveText('身分不符');
 });
 
 test('rdp: mouse clicks reach the remote session', async ({ page }) => {
@@ -160,14 +160,16 @@ test('rdp: clipboard works in both directions', async ({ page }) => {
   await expect(page.locator('#terminal-status')).toHaveText('已連線', { timeout: 60000 });
   await expect.poll(() => visibleInk(page), { timeout: 60000 }).toBeGreaterThan(300);
   await page.waitForTimeout(2000);
+  // xrdp 0.9.24 handles clipboard text one UTF-16 unit per wchar_t, so characters outside the BMP
+  // (emoji, 𠮷) fail in both directions there. They are covered by proto-rdp's unit tests instead.
   // browser -> remote
-  const toRemote = `to-remote-中文 日本語 한국어 😀𠮷 e\u0301-${Date.now()}`;
+  const toRemote = `to-remote-中文 日本語 한국어 e\u0301-${Date.now()}`;
   await page.getByRole('button', { name: '剪貼簿', exact: true }).click();
   await page.locator('#clipboard-text').fill(toRemote);
   await page.getByRole('button', { name: '貼上到終端機' }).click();
   await expect.poll(() => { try { return rdpExec('xclip -o -selection clipboard'); } catch { return ''; } }, { timeout: 20000 }).toBe(toRemote);
   // remote -> browser
-  const fromRemote = `from-remote-中文 日本語 한국어 😀𠮷 e\u0301-${Date.now()}`;
+  const fromRemote = `from-remote-中文 日本語 한국어 e\u0301-${Date.now()}`;
   rdpExec(`printf '%s' '${fromRemote}' | xclip -i -selection clipboard`);
   await expect(page.locator('#clipboard-text')).toHaveValue(fromRemote, { timeout: 20000 });
 });
@@ -246,7 +248,7 @@ for (const protocol of ['ssh', 'telnet']) {
       await page.keyboard.press('Enter');
       await expect.poll(() => remoteFile(`${prefix}-idle`)).toBe(marker);
     }
-    await page.keyboard.type(`vim -Nu NONE -n ${prefix}-vim`);
+    await page.keyboard.type(`vim -Nu NONE -n ${prefix}-vim; printf done > ${prefix}-vim-exit`);
     await page.keyboard.press('Enter');
     await page.waitForTimeout(1000);
     await page.keyboard.type('i' + marker);
@@ -254,6 +256,8 @@ for (const protocol of ['ssh', 'telnet']) {
     await page.keyboard.type(':wq');
     await page.keyboard.press('Enter');
     await expect.poll(() => remoteFile(`${prefix}-vim`)).toBe(`${marker}\n`);
+    // The file is written before vim exits, and vim discards keys typed while it restores the terminal.
+    await expect.poll(() => remoteFile(`${prefix}-vim-exit`)).toBe('done');
     await page.keyboard.type(`stty size > ${prefix}-size-before`);
     await page.keyboard.press('Enter');
     await expect.poll(() => remoteFile(`${prefix}-size-before`)).toMatch(/^\d+ \d+\r?\n$/);
@@ -289,7 +293,7 @@ test('Java-free connection editing, credential redaction, restart persistence an
   await cardAction(page, name, `編輯 ${name}`);
   const form = page.locator('#connection-form');
   await expect(form.getByLabel('密碼', { exact: true })).toHaveValue('');
-  await expect(form.getByText('已設定密碼。留空會保留目前的密碼。')).toBeVisible();
+  await expect(form.getByText('已設定密碼。留空會保留目前的密碼')).toBeVisible();
   await form.getByLabel('連線名稱').fill(name + ' edited');
   await form.getByRole('button', { name: '儲存', exact: true }).click();
   await expect(page.getByRole('button', { name: `連線 ${name} edited`, exact: true })).toBeVisible();

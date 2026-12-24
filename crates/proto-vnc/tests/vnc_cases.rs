@@ -1098,8 +1098,11 @@ async fn vnc_l_02_missing_hostname_is_a_bad_request() {
 /// when the previous one is at least `SYNC_INTERVAL` (100 ms) old, and the lag
 /// valve is checked on that same cadence. The mock drives six 8x4 updates 30 ms
 /// apart in simulated time, so the six flushes span ~150 ms: the cadence admits
-/// exactly two syncs (at 0 ms and 120 ms), where the old per-frame loop sent
-/// six. Paused time makes the schedule exact instead of jitter-dependent.
+/// two syncs (at 0 ms and 120 ms), where the old per-frame loop sent six. The
+/// client draws only on `sync`, so frames flushed after the last cadence sync
+/// are committed by a trailing sync from the session loop's 100 ms check, which
+/// is not phase-aligned with the cadence and may add one more in between.
+/// Paused time makes the schedule exact instead of jitter-dependent.
 #[tokio::test(start_paused = true)]
 async fn vnc_p_01_sync_rides_a_cadence_not_every_frame() {
     const UPDATES: usize = 6;
@@ -1121,25 +1124,38 @@ async fn vnc_p_01_sync_rides_a_cadence_not_every_frame() {
             let request = read_client_message(&mut s).await;
             assert_eq!(request, [3, 1, 0, 0, 0, 0, 0, 8, 0, 4]);
         }
+        // Stay connected so the trailing sync has a session to come from.
+        tokio::time::sleep(Duration::from_secs(1)).await;
     })
     .await;
     let mut rig = connect(port, &[]).await;
     let mut syncs = 0;
     let mut ends = 0;
+    let mut last = String::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while ends < UPDATES && tokio::time::Instant::now() < deadline {
-        for i in rig.pump(50).await {
+    let mut tally = |seen: Vec<Instruction>, syncs: &mut usize, ends: &mut usize| {
+        for i in seen {
             match i.opcode.as_str() {
-                "sync" => syncs += 1,
-                "end" => ends += 1,
-                _ => {}
+                "sync" => *syncs += 1,
+                "end" => *ends += 1,
+                _ => continue,
             }
+            last = i.opcode;
         }
+    };
+    while ends < UPDATES && tokio::time::Instant::now() < deadline {
+        tally(rig.pump(50).await, &mut syncs, &mut ends);
     }
+    // Well inside the 5 s heartbeat: only a trailing sync can arrive here.
+    tally(rig.pump(300).await, &mut syncs, &mut ends);
     assert_eq!(ends, UPDATES, "every update must be painted");
+    assert!(
+        (3..=4).contains(&syncs),
+        "six flushes 30ms apart share the 100ms cadence plus one trailing sync, not six: {syncs}"
+    );
     assert_eq!(
-        syncs, 2,
-        "six flushes 30ms apart share the 100ms cadence: syncs at 0ms and 120ms, not six"
+        last, "sync",
+        "the last painted frame must be committed by a sync"
     );
     assert_eq!(
         rig.pixel(0, 0),

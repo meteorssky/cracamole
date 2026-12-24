@@ -84,6 +84,10 @@ pub struct Size {
     /// absence) keeps the classic display path.
     #[serde(default)]
     webrtc: Option<u8>,
+    /// `?sysinfo=1` announces that the browser can show remote system information: the
+    /// handshake carries `sysinfo`, and only then are its `sysinfo` instructions forwarded.
+    #[serde(default)]
+    sysinfo: Option<u8>,
 }
 fn width() -> u32 {
     1024
@@ -102,6 +106,10 @@ impl Size {
 
     fn wants_webrtc(&self) -> bool {
         self.webrtc == Some(1)
+    }
+
+    fn wants_sysinfo(&self) -> bool {
+        self.sysinfo == Some(1)
     }
 }
 
@@ -255,7 +263,15 @@ pub async fn upgrade(
             let pump = media_entry
                 .as_ref()
                 .map(|entry| crate::media::spawn_media_pump(Arc::clone(entry)));
-            let result = bridge(socket, backend, expires, cancel, app.shutdown.clone()).await;
+            let result = bridge(
+                socket,
+                backend,
+                size.wants_sysinfo(),
+                expires,
+                cancel,
+                app.shutdown.clone(),
+            )
+            .await;
             // Phase 3 Stage 0d: tear the media path down when the tunnel ends
             // (AGENTS.md hard requirement — logout / session expiry / shutdown
             // must close the tunnel and its UDP resources). Removing the
@@ -452,6 +468,9 @@ async fn connect(
         // (Phase 3 Stage 0c); negotiated like `binary`, no arguments.
         instructions.push(Instruction::new("webrtc", Vec::<String>::new()));
     }
+    if size.wants_sysinfo() {
+        instructions.push(Instruction::new("sysinfo", Vec::<String>::new()));
+    }
     let mut values = vec![args.args[0].clone()];
     values.extend(
         args.args[1..]
@@ -507,6 +526,7 @@ async fn send_binary(socket: &mut WebSocket, payload: Vec<u8>) -> Result<(), Str
 async fn bridge(
     mut socket: WebSocket,
     (mut reader, mut writer, id): Backend,
+    sysinfo: bool,
     expires: std::time::Instant,
     cancel: tokio_util::sync::CancellationToken,
     shutdown: tokio_util::sync::CancellationToken,
@@ -542,7 +562,8 @@ async fn bridge(
                         while let Some(instruction)=parser.next_instruction() {
                             if instruction.opcode.is_empty() && instruction.args.len()==2 && instruction.args[0]=="ping" {
                                 send(&mut socket,instruction).await?;
-                            } else if matches!(instruction.opcode.as_str(),"key"|"mouse"|"size"|"clipboard"|"blob"|"end"|"sync"|"ack"|"nop"|"disconnect") {
+                            } else if matches!(instruction.opcode.as_str(),"key"|"mouse"|"size"|"clipboard"|"blob"|"end"|"sync"|"ack"|"nop"|"disconnect")
+                                || (sysinfo && instruction.opcode == "sysinfo") {
                                 tokio::time::timeout(Duration::from_secs(5),writer.write_all(&instruction.encode())).await
                                     .map_err(|_|"backend write timeout".to_string())?.map_err(|e|e.to_string())?;
                                 if instruction.opcode == "disconnect" { break 'bridge; }

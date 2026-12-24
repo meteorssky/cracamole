@@ -3,12 +3,14 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod collector;
 pub mod hostkey;
 pub mod keys;
 mod probe;
 pub mod prompt;
 mod session;
 pub mod settings;
+mod sysinfo;
 
 pub use args::ARGS;
 pub use keys::{inspect_private_key, InspectError, KeyInfo};

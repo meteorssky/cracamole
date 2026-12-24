@@ -13,6 +13,7 @@
 //!   outcome — the self-contained signal that the client is (or is not)
 //!   keeping up — instead of an external measurement.
 
+use crate::{SessionError, SessionTx};
 use std::time::Duration;
 
 /// How often a flushed frame carries a `sync` boundary while frames flow. The
@@ -111,6 +112,31 @@ impl Default for FramePacer {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Emit a `sync` and run the lag valve on it, feeding the outcome to `pacer`.
+///
+/// Every frame-carrying sync goes through here, so a sync that commits the
+/// trailing frames of a burst (see the plugins' session loops) is subject to
+/// the same back-pressure as a cadence sync and cannot be used to run ahead of
+/// a client that stopped acknowledging. Waiting means the client is falling
+/// behind, so the flush spacing grows; clear checks shrink it back. If the
+/// session is already tearing down (client gone), `wait_lag` errors — that
+/// counts as congested; the caller's cancelled branch ends the session.
+pub async fn sync_and_check_lag(
+    tx: &SessionTx,
+    pacer: &mut FramePacer,
+) -> Result<(), SessionError> {
+    tx.sync().await?;
+    let waited = tokio::select! {
+        r = tx.wait_lag(SYNC_INFLIGHT_LIMIT) => r.unwrap_or(true),
+        _ = tokio::time::sleep(LAG_GIVE_UP) => {
+            tracing::warn!("client did not acknowledge frames for {LAG_GIVE_UP:?}; continuing");
+            true
+        }
+    };
+    pacer.note_lag_check(waited);
+    Ok(())
 }
 
 #[cfg(test)]

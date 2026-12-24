@@ -50,4 +50,6 @@ pub const ARGS: &[&str] = &[
     "wol-wait-time",
     // Rust extension: text conversion is independent of the remote LANG environment.
     "character-encoding",
+    // Rust extension: `true` lets the client ask for remote system information.
+    "enable-system-info",
 ];

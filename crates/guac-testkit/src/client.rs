@@ -29,6 +29,8 @@ pub struct SimClient {
     /// into the H.264 WebRTC media path (Phase 3 Stage 0c). Set before
     /// [`SimClient::handshake`].
     pub webrtc: bool,
+    /// Send the `sysinfo` handshake instruction.
+    pub sysinfo: bool,
 }
 
 /// One unit received from the server: a text instruction or a binary frame.
@@ -57,6 +59,7 @@ impl SimClient {
             log: vec![],
             binary: false,
             webrtc: false,
+            sysinfo: false,
         }
     }
 
@@ -225,6 +228,12 @@ impl SimClient {
         if self.webrtc {
             // Opt into the H.264 WebRTC media path; see ClientCaps::webrtc.
             self.send(Instruction::new("webrtc", Vec::<String>::new()))
+                .await
+                .unwrap();
+        }
+        if self.sysinfo {
+            // Announce the system information panel; see ClientCaps::sysinfo.
+            self.send(Instruction::new("sysinfo", Vec::<String>::new()))
                 .await
                 .unwrap();
         }

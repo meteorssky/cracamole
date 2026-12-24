@@ -29,6 +29,10 @@ pub struct ClientCaps {
     /// that said nothing gets the classic display path. Negotiated like
     /// `binary`: no arguments, presence is opt-in.
     pub webrtc: bool,
+    /// The client sent the `sysinfo` handshake instruction: it can show remote system
+    /// information and will send `sysinfo` to open and close that panel. Off by default, and
+    /// without it the server never sends the `sysinfo` instruction.
+    pub sysinfo: bool,
 }
 
 impl Default for ClientCaps {
@@ -43,6 +47,7 @@ impl Default for ClientCaps {
             timezone: None,
             binary_frames: false,
             webrtc: false,
+            sysinfo: false,
         }
     }
 }
@@ -125,6 +130,7 @@ where
             // Presence of the `webrtc` instruction opts the client into the
             // H.264 WebRTC media path; like `binary`, arguments are unused.
             "webrtc" => caps.webrtc = true,
+            "sysinfo" => caps.sysinfo = true,
             "timezone" => caps.timezone = ins.args.into_iter().next().filter(|s| !s.is_empty()),
             // Other handshake-time instructions (e.g. "name") are accepted and ignored.
             other => tracing::debug!(opcode = other, "ignoring handshake instruction"),

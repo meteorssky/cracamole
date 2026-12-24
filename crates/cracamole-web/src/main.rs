@@ -1,7 +1,13 @@
 use cracamole_web::WebConfig;
-use std::{future::IntoFuture, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    future::IntoFuture, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc,
+    time::Duration,
+};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+
+/// 工作階段結束後，等待其餘 HTTP 連線完成的上限；須留在容器預設的 10 秒停止寬限內。
+const HTTP_DRAIN: Duration = Duration::from_secs(2);
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -96,10 +102,14 @@ async fn run() -> Result<(), String> {
         result=&mut server => {shutdown.cancel();result.map_err(|e|e.to_string())?;}
         result=&mut backend_task => {
             let normal=shutdown.is_cancelled();shutdown.cancel();
-            (&mut server).await.map_err(|e|e.to_string())?;
+            // 未結束的連線（例如標頭只送一半）不受 graceful shutdown 控制，不得無限期等待。
+            match tokio::time::timeout(HTTP_DRAIN, &mut server).await {
+                Ok(result) => result.map_err(|e| e.to_string())?,
+                Err(_) => tracing::warn!("open HTTP connections did not finish within {HTTP_DRAIN:?}; exiting"),
+            }
             return if normal {Ok(())} else {Err(format!("private daemon stopped: {result:?}"))};
         }
     }
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(8), backend_task).await;
+    let _ = tokio::time::timeout(Duration::from_secs(8), backend_task).await;
     Ok(())
 }

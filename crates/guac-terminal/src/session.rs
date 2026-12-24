@@ -7,8 +7,7 @@ use base64::Engine;
 use guac_display::Display;
 use guac_protocol::{Instruction, Status};
 use guac_session::{
-    FramePacer, InputEvent, Params, SessionCtx, SessionError, LAG_GIVE_UP, SYNC_INFLIGHT_LIMIT,
-    SYNC_INTERVAL,
+    sync_and_check_lag, FramePacer, InputEvent, Params, SessionCtx, SessionError, SYNC_INTERVAL,
 };
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -181,6 +180,9 @@ pub async fn run_terminal(
     let mut dirty = true;
     let mut last_frame: Option<Instant> = None;
     let mut last_sync: Option<Instant> = None;
+    // Frames flushed since the last `sync`. The client draws only on `sync`, so the last frames of a
+    // burst must not wait for the next cadence frame or the idle heartbeat.
+    let mut unsynced = false;
     let mut pacer = FramePacer::with_start(frame_interval);
     // The official Java tunnel times out after 15 seconds without guacd output.
     // Keep idle terminals and credential prompts alive without repainting them.
@@ -199,6 +201,13 @@ pub async fn run_terminal(
             match next_frame {
                 Some(t) => tokio::time::sleep_until(t).await,
                 None => std::future::pending().await,
+            }
+        };
+
+        let sync_due = async {
+            match (unsynced, last_sync) {
+                (true, Some(t)) => tokio::time::sleep_until(t + SYNC_INTERVAL).await,
+                _ => std::future::pending().await,
             }
         };
 
@@ -273,6 +282,12 @@ pub async fn run_terminal(
             }
             _ = heartbeat.tick() => {
                 ctx.tx.sync().await?;
+                unsynced = false;
+            }
+            _ = sync_due => {
+                sync_and_check_lag(&ctx.tx, &mut pacer).await?;
+                last_sync = Some(Instant::now());
+                unsynced = false;
             }
             _ = frame_due => {
                 term.render(&mut display);
@@ -281,26 +296,11 @@ pub async fn run_terminal(
                     // Sync on a cadence instead of every frame: the frames in
                     // between stay in flight, so only the sync pays the ack
                     // round trip. The lag valve rides the same cadence.
+                    unsynced = true;
                     if last_sync.is_none_or(|t| t.elapsed() >= SYNC_INTERVAL) {
-                        ctx.tx.sync().await?;
+                        sync_and_check_lag(&ctx.tx, &mut pacer).await?;
                         last_sync = Some(Instant::now());
-                        // The lag valve's outcome is the pacer's congestion
-                        // signal: waiting means the client is falling behind,
-                        // so the flush spacing grows; clear checks shrink it
-                        // back. If the session is already tearing down
-                        // (client gone), wait_lag errors — treat that as
-                        // congested; the loop's cancelled branch ends the
-                        // session on the next iteration either way.
-                        let waited = tokio::select! {
-                            r = ctx.tx.wait_lag(SYNC_INFLIGHT_LIMIT) => r.unwrap_or(true),
-                            _ = tokio::time::sleep(LAG_GIVE_UP) => {
-                                tracing::warn!(
-                                    "client did not acknowledge frames for {LAG_GIVE_UP:?}; continuing"
-                                );
-                                true
-                            }
-                        };
-                        pacer.note_lag_check(waited);
+                        unsynced = false;
                     }
                 }
                 dirty = false;

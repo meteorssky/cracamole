@@ -10,7 +10,9 @@ import { refreshKeys } from '../keystore.js';
 import { KEY_PARAM, keyProblem } from '../util/keys.js';
 import { toast } from '../ui/toast.js';
 import { confirmAction } from '../ui/dialog.js';
+import { initHealth, showHealth } from './health.js';
 import { hideStats, initStats, refreshStats } from './stats.js';
+import { initSysinfo, refreshSysinfo } from './sysinfo.js';
 import {
   autoCollapseChrome, isChromeCollapsed, noteChromeExpanded, setChromeCollapsed, setDrawerOpen, setDrawerOverlay, setToolbarState,
 } from './drawer.js';
@@ -45,9 +47,11 @@ function setControls(connected) {
   $('paste-clipboard').disabled = !canPaste;
   $('disconnect').disabled = !current;
   setToolbarState({ hasSession: Boolean(current) && current.state !== 'closed', connected });
+  showHealth(connected ? current.health : null);
   if (!connected) hideStats();
   else refreshStats();
   if (!connected) hideClipboard();
+  refreshSysinfo();
 }
 
 // Selecting the old text lets a following Ctrl+V replace it.
@@ -325,6 +329,7 @@ async function start(connection, { webrtc } = {}) {
   const record = {
     connection, session: null, pane, attempt: ++attempts, identity: null, state: 'connecting',
     clipboard: '', modifiers: { ctrl: false, alt: false }, shownAt: 0,
+    health: null,
   };
   sessions.set(connection.id, record);
   show(record);
@@ -363,6 +368,10 @@ async function start(connection, { webrtc } = {}) {
       if (current === record) $('clipboard-text').value = text;
     },
     onClipboardError: message => toast(message),
+    onHealth: level => {
+      record.health = level;
+      if (current === record) showHealth(level);
+    },
     onModifiers: modifiers => {
       record.modifiers = modifiers;
       if (current === record) renderKeybar(modifiers);
@@ -411,6 +420,15 @@ function retryWithoutWebrtc(record) {
   if (current === record) current = null;
   destroy(record);
   if (wasCurrent) openSession(record.connection, { webrtc: false });
+}
+
+// Same host, fresh connection: the way out of a session that is up but no longer usable.
+function reconnect() {
+  if (!current) return;
+  const record = current;
+  current = null;
+  destroy(record);
+  openSession(record.connection);
 }
 
 export function closeSession({ fromHistory = false } = {}) {
@@ -526,6 +544,8 @@ export function initStage(callbacks) {
   $('back-to-menu').addEventListener('click', () => leaveSession());
   $('pill-back').addEventListener('click', () => leaveSession());
   initStats(() => current);
+  initHealth(reconnect);
+  initSysinfo(() => current);
   $('toggle-keybar').addEventListener('click', () => setKeybarVisible($('keybar').hidden));
   $('send-cad').addEventListener('click', () => current?.session?.sendCombo(CTRL_ALT_DEL));
   $('toggle-clipboard').addEventListener('click', () => {

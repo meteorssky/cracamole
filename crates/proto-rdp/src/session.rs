@@ -10,8 +10,8 @@ use bytes::Bytes;
 use guac_display::Display;
 use guac_protocol::Instruction;
 use guac_session::{
-    connect_tcp, FramePacer, InputEvent, SessionCtx, SessionError, Status, LAG_GIVE_UP,
-    SYNC_INFLIGHT_LIMIT, SYNC_INTERVAL,
+    connect_tcp, sync_and_check_lag, FramePacer, InputEvent, SessionCtx, SessionError, Status,
+    SYNC_INTERVAL,
 };
 use ironrdp_cliprdr::pdu::{ClipboardFormat, ClipboardFormatId, FormatDataResponse};
 use ironrdp_cliprdr::{CliprdrClient, CliprdrSvcMessages};
@@ -104,6 +104,9 @@ pub async fn run_rdp(mut ctx: SessionCtx, settings: RdpSettings) -> Result<(), S
     let mut dirty = true;
     let mut last_frame: Option<Instant> = None;
     let mut last_sync: Option<Instant> = None;
+    // Frames flushed since the last `sync`. The client draws only on `sync`, so the last frames of a
+    // burst must not wait for the next cadence frame or the idle heartbeat.
+    let mut unsynced = false;
     // First graphics update from the server: logged once, it separates the
     // server-side session/logon time from the client-side handshake time.
     let mut first_graphics: Option<Instant> = None;
@@ -141,6 +144,12 @@ pub async fn run_rdp(mut ctx: SessionCtx, settings: RdpSettings) -> Result<(), S
             match next_frame {
                 Some(t) => tokio::time::sleep_until(t).await,
                 None => std::future::pending().await,
+            }
+        };
+        let sync_due = async {
+            match (unsynced, last_sync) {
+                (true, Some(t)) => tokio::time::sleep_until(t + SYNC_INTERVAL).await,
+                _ => std::future::pending().await,
             }
         };
 
@@ -284,6 +293,12 @@ pub async fn run_rdp(mut ctx: SessionCtx, settings: RdpSettings) -> Result<(), S
             }
             _ = heartbeat.tick() => {
                 ctx.tx.sync().await?;
+                unsynced = false;
+            }
+            _ = sync_due => {
+                sync_and_check_lag(&ctx.tx, &mut pacer).await?;
+                last_sync = Some(Instant::now());
+                unsynced = false;
             }
             _ = frame_due => {
                 if webrtc_video {
@@ -324,26 +339,11 @@ pub async fn run_rdp(mut ctx: SessionCtx, settings: RdpSettings) -> Result<(), S
                         // Sync on a cadence instead of every frame: the frames in
                         // between stay in flight, so only the sync pays the ack round
                         // trip. The lag valve rides the same cadence.
+                        unsynced = true;
                         if last_sync.is_none_or(|t| t.elapsed() >= SYNC_INTERVAL) {
-                            ctx.tx.sync().await?;
+                            sync_and_check_lag(&ctx.tx, &mut pacer).await?;
                             last_sync = Some(Instant::now());
-                            // The lag valve's outcome is the pacer's congestion
-                            // signal: waiting means the client is falling behind,
-                            // so the flush spacing grows; clear checks shrink it
-                            // back. If the session is already tearing down
-                            // (client gone), wait_lag errors — treat that as
-                            // congested; the loop's cancelled branch ends the
-                            // session on the next iteration either way.
-                            let waited = tokio::select! {
-                                r = ctx.tx.wait_lag(SYNC_INFLIGHT_LIMIT) => r.unwrap_or(true),
-                                _ = tokio::time::sleep(LAG_GIVE_UP) => {
-                                    tracing::warn!(
-                                        "client did not acknowledge frames for {LAG_GIVE_UP:?}; continuing"
-                                    );
-                                    true
-                                }
-                            };
-                            pacer.note_lag_check(waited);
+                            unsynced = false;
                         }
                     }
                 }

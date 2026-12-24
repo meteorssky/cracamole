@@ -37,7 +37,12 @@ function install() {
   };
 }
 
-export function createStats() {
+/**
+ * @param {object} [hooks]
+ * @param {() => void} [hooks.onTick]  once a second while the socket is open
+ * @param {() => void} [hooks.onSyncAnswer]  guacamole.js answered a `sync` (the frame was drawn)
+ */
+export function createStats({ onTick = () => {}, onSyncAnswer = () => {} } = {}) {
   install();
   const rtt = [];
   const sent = new Map(); // ping id -> performance.now()
@@ -113,12 +118,15 @@ export function createStats() {
         timer = setInterval(() => {
           sample();
           ping();
+          onTick();
         }, PING_MS);
       });
       ws.addEventListener('close', () => stats.stop());
     },
     sent(payload) {
-      if (typeof payload === 'string') txBytes += payload.length;
+      if (typeof payload !== 'string') return;
+      txBytes += payload.length;
+      if (payload.startsWith('4.sync,')) onSyncAnswer();
     },
     // Runs fn while the next WebSocket created is bound to this Stats.
     arm(fn) {
@@ -131,6 +139,13 @@ export function createStats() {
     },
     frame() {
       frames += 1;
+    },
+    // Newest round trip, or the age of the oldest unanswered ping when that is already longer.
+    latency() {
+      const [oldest] = sent.values();
+      const waiting = oldest === undefined ? null : performance.now() - oldest;
+      const newest = rtt.length ? rtt[rtt.length - 1] : null;
+      return waiting === null || newest === null ? waiting ?? newest : Math.max(waiting, newest);
     },
     stop() {
       clearInterval(timer);
@@ -171,6 +186,8 @@ export function createStats() {
 // Overall rating from the latest numbers. Thresholds are for interactive remote work.
 export function rate(snapshot) {
   if (!snapshot.live) return { level: 'idle', label: '未連線' };
+  if (snapshot.health === 'stalled') return { level: 'poor', label: '畫面停滯' };
+  if (snapshot.health === 'network') return { level: 'poor', label: '網路不穩' };
   if (snapshot.rttAvg === null) return { level: 'idle', label: '量測中…' };
   const bad = snapshot.rttAvg > 300 || snapshot.lost >= 3 || (snapshot.jitter ?? 0) > 100;
   if (bad) return { level: 'poor', label: '不佳' };
