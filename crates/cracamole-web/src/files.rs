@@ -806,7 +806,12 @@ async fn create(
         .request(&scope, |reply| FileRequest::Stat { path, reply })
         .await
     {
-        Ok(entry) if !request.overwrite || entry.kind == FileKind::Directory => {
+        // 資料夾不能被覆寫；`directory` 讓前端不要再詢問是否覆寫。
+        Ok(entry) if entry.kind == FileKind::Directory => {
+            let body = json!({"error": "同名的資料夾已存在，無法覆寫", "directory": true});
+            return Ok((StatusCode::CONFLICT, Json(body)).into_response());
+        }
+        Ok(_) if !request.overwrite => {
             return Err(Failure::File(FileError::Exists).into());
         }
         Ok(_) | Err(Failure::File(FileError::NotFound)) => {}

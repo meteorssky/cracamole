@@ -58,7 +58,10 @@ export async function runUpload({
   }
   if (cancelled()) return end('cancelled');
   if (id === null) {
-    if (created.status === 409 && isServerError(created.body)) return end('conflict', created.body.error);
+    if (created.status === 409 && isServerError(created.body)) {
+      // A directory can never be overwritten, so there is nothing to ask.
+      return created.body.directory === true ? fail(created.body.error) : end('conflict', created.body.error);
+    }
     // The create request is tiny: a foreign 403/413 page means something in between answered.
     if ([201, 403, 413].includes(created.status) && !isServerError(created.body)) return fail(BLOCKED_MESSAGE);
     return fail(errorMessage(created.status, created.body));

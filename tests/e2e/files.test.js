@@ -173,6 +173,8 @@ test('upload: conflicts, the size limit and an HTML page on create are told apar
   const late = fakeServer({ script: { complete: () => ({ status: 409, body: { error: '已存在' } }) } });
   assert.strictEqual((await upload(late, KIB)).outcome, 'conflict');
   assert.strictEqual(count(late, 'abort'), 1);
+  const folder = fakeServer({ script: { create: () => ({ status: 409, body: { error: '是資料夾', directory: true } }) } });
+  assert.deepStrictEqual(await upload(folder, KIB), { outcome: 'failed', message: '是資料夾' });
   const big = fakeServer({ script: { create: () => ({ status: 413, body: { error: '檔案超過單檔上限。' } }) } });
   assert.strictEqual((await upload(big, KIB)).message, '檔案超過單檔上限。');
   const proxy = fakeServer({ script: { create: () => ({ status: 403, body: null }) } });

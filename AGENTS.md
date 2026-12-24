@@ -5,7 +5,7 @@
 ## 現行產品範圍
 
 - 整套系統不使用 Java。伺服器為 Rust，瀏覽器使用 HTML／CSS／JavaScript；不得恢復 Java webapp、Tomcat 或 Maven 作為建置、部署或 E2E 依賴。
-- 第一版採單一管理員，提供登入／登出、連線新增／編輯／刪除、本機保存與瀏覽器 SSH／Telnet。使用者已要求加入 RDP（`proto-rdp`，IronRDP 引擎），開發中，範圍見 README；另已要求加入 VNC（`proto-vnc`，自製 RFB 客戶端，以 macOS 螢幕共享的 ARD 驗證為優先），範圍見 README；多使用者、角色、SFTP、錄影與共享連線延後。使用者另已要求 SSH 主機系統資訊（僅 Linux、預設關閉、另開 exec 通道；第一階段不含程序清單、GPU 與走勢圖），限制與注意事項見 README。
+- 第一版採單一管理員，提供登入／登出、連線新增／編輯／刪除、本機保存與瀏覽器 SSH／Telnet。使用者已要求加入 RDP（`proto-rdp`，IronRDP 引擎），開發中，範圍見 README；另已要求加入 VNC（`proto-vnc`，自製 RFB 客戶端，以 macOS 螢幕共享的 ARD 驗證為優先），範圍見 README；多使用者、角色、錄影與共享連線延後。使用者另已要求 SSH 檔案交換（SFTP：瀏覽、上傳、下載，預設關閉，僅 Web），限制見 README；RDP／VNC 檔案交換、更名、刪除、新增資料夾仍延後。使用者另已要求 SSH 主機系統資訊（僅 Linux、預設關閉、另開 exec 通道；第一階段不含程序清單、GPU 與走勢圖），限制與注意事項見 README。
 - 完整系統入口為 `cracamole-web`，內嵌私人 loopback daemon；`web/` 靜態資產編入 binary。正式執行不需要 Node.js 或外部資料庫；Node.js 僅供瀏覽器測試工具使用。
 - 正式部署使用 `docker/compose.yml`、`docker/cracamole-web.Dockerfile`。`guacd` 獨立映像與 C oracle 僅保留相容性用途，不代表完整 Web 系統。
 
@@ -18,6 +18,7 @@
 - SSH 未知金鑰必須先核對指紋並保存信任，不得自動略過驗證；撤銷優先於允許，不支援的安全標記與無效 known_hosts 必須拒絕載入。主機身分探測有總時限與共用併發額度，並隨 session／關機取消。
 - 代理來源只透過 `CRACAMOLE_TRUSTED_PROXIES` 明確列出的 peer IP 信任其覆寫的單一 `X-Real-IP`；不得直接信任任意轉送標頭。設定方式見 README。
 - RDP／VNC 解碼圖必須在配置前驗證遠端尺寸並取得共用記憶體額度；VNC 設定了帳密卻只收到「無驗證」時須拒絕連線，不得降級；剪貼簿須限制活動串流數、總 bytes 與閒置時間。終端機貼上不得讓文字內的 ESC／控制碼突破 bracketed paste 邊界。
+- SFTP 檔案內容走 HTTP（分段 POST 上傳、一次性 ticket 下載），不走 Guacamole 指令通道；每個端點須登入，除下載 GET 外檢查同源。tunnel 結束必定移除其檔案登記並中止傳輸。記憶體用量不得隨檔案大小成長；日誌不得含檔案內容、遠端路徑、檔名、ticket 或 upload id。`sftp-root-directory` 只是起始目錄，不得宣稱為隔離。
 - 連線設定保存於私有 JSON／Docker volume。機密目前未做靜態加密，Unix 目錄／檔案權限為 0700／0600；不得宣稱已加密。API 不回傳密碼、私鑰或密語；不得寫入 URL、日誌或 Git。目的地及安全設定不變時，編輯未提供的機密保留，明確空值清除；變更協定、主機、連接埠或安全設定時不得沿用未提供的機密。
 - Windows 桌面版一次性 SSH 的獨立主機信任保存於私有資料目錄的 `ssh-identities.json`，只含目的地與公鑰；須驗證存取權限、原子寫入，並拒絕覆寫衝突的既有身分。
 - daemon 僅監聽私人 loopback，不發布 4822。正式 Compose 預設僅發布主機 loopback HTTP；遠端使用透過 HTTPS reverse proxy，保留 Host 與 WebSocket，啟用 Secure cookie。
@@ -34,6 +35,8 @@ cargo test --workspace --locked
 ```
 
 在 Windows 上執行 cargo 一律沿用使用者的系統設定（`~/.cargo/config.toml` 的 `target-dir`／`build-dir`），不得以環境變數、`--target-dir` 或 `--config` 覆蓋；需要跑多組 cargo 指令時依序執行，不並行。
+
+涉及 SFTP、檔案 API 或檔案面板的修改另跑 `cargo test -p cracamole-web --test browser_files --locked -- --ignored --exact browser_sftp_end_to_end`（需 chromium 與 OpenSSH `sftp-server`，缺少時會失敗並說明，不算通過）。
 
 依改動範圍執行必要檢查，純文件修改不必重跑產品測試。Docker／瀏覽器流程見 README；E2E 只使用 Rust 應用與 sshd／telnetd fixture。涉及顯示、tunnel 或關機的修改須保留以下驗證：
 

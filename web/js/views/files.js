@@ -2,6 +2,7 @@
 // session cancels its uploads and forgets everything. Remote names are only ever text nodes.
 import { api, ApiError, notifyUnauthorized } from '../api.js';
 import { $, el } from '../util/dom.js';
+import { toast } from '../ui/toast.js';
 import {
   breadcrumbs, filesEnabled, formatModified, joinPath, parentPath, parseListing,
 } from '../session/files.js';
@@ -11,10 +12,12 @@ import { formatBytes, MISSING } from './sysinfo-format.js';
 let source = () => null; // () => stage record { connection, session, state } | null
 let open = false;
 let view = null; // state of the bound session; a new object per session, so late replies miss it
+const interrupted = new Map(); // connection id -> what to say when its panel is shown again
 
-function createView(session) {
+function createView(session, connectionId) {
   const next = {
     session,
+    connectionId,
     sid: session.fileSessionId,
     listing: null,
     loading: false,
@@ -275,8 +278,19 @@ function renderUploads() {
 
 // ---- lifecycle ----
 
+// Uploads end with their view; say so, or the files would just disappear from the list.
+function reportInterrupted() {
+  const count = view.queue.items.filter(isPending).length;
+  if (!count) return;
+  const message = `有 ${count} 個上傳尚未完成，已因工作階段切換、中斷或重新連線而取消。`
+    + '請重新整理清單確認，需要時重新上傳。';
+  interrupted.set(view.connectionId, message);
+  toast(message);
+}
+
 function unbind() {
   if (!view) return;
+  reportInterrupted();
   view.queue.dispose(); // aborts the requests; each upload then tells the server
   view = null;
   $('files-upload-list').replaceChildren();
@@ -295,7 +309,7 @@ export function refreshFiles() {
   const changed = session !== (view?.session ?? null);
   if (changed) {
     unbind();
-    if (session) view = createView(session);
+    if (session) view = createView(session, record.connection.id);
   }
   const toggle = $('toggle-files');
   toggle.hidden = !eligible;
@@ -305,7 +319,12 @@ export function refreshFiles() {
   if (changed) {
     renderListing();
     renderUploads();
-  } else renderStatus();
+  }
+  if (open && view && interrupted.has(view.connectionId)) {
+    view.notice = interrupted.get(view.connectionId);
+    interrupted.delete(view.connectionId);
+  }
+  if (!changed || view?.notice) renderStatus();
   if (open && view && !view.listing && !view.loading && !view.error) load(null);
 }
 

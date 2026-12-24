@@ -282,9 +282,11 @@ pub async fn upgrade(
                 backend,
                 DiagLog::new(&connection.id),
                 size.wants_sysinfo(),
-                expires,
-                cancel,
-                app.shutdown.clone(),
+                Lifetime {
+                    expires,
+                    cancel,
+                    shutdown: app.shutdown.clone(),
+                },
                 registration,
             )
             .await;
@@ -539,16 +541,29 @@ async fn send_binary(socket: &mut WebSocket, payload: Vec<u8>) -> Result<(), Str
     .map_err(|e| e.to_string())
 }
 
+/// 除了兩端之外，讓 tunnel 結束的條件。
+struct Lifetime {
+    /// 開啟 tunnel 的登入到期時間。
+    expires: std::time::Instant,
+    /// 該登入登出。
+    cancel: tokio_util::sync::CancellationToken,
+    /// 服務關機。
+    shutdown: tokio_util::sync::CancellationToken,
+}
+
 async fn bridge(
     mut socket: WebSocket,
     (mut reader, mut writer, id): Backend,
     mut diag: DiagLog,
     sysinfo: bool,
-    expires: std::time::Instant,
-    cancel: tokio_util::sync::CancellationToken,
-    shutdown: tokio_util::sync::CancellationToken,
+    lifetime: Lifetime,
     files: files::Registration,
 ) -> Result<(), String> {
+    let Lifetime {
+        expires,
+        cancel,
+        shutdown,
+    } = lifetime;
     send(&mut socket, Instruction::new("", [id])).await?;
     let mut parser = Parser::new();
     let mut peer_closed = false;

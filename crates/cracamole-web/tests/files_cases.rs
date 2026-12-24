@@ -840,10 +840,14 @@ async fn files_existing_names_conflict_at_create_and_at_commit() {
     let early = env.create(sid, "/a", 1, false).await;
     assert_eq!(early.status, StatusCode::CONFLICT);
     assert!(early.json.get("received").is_none());
-    assert_eq!(
-        env.create(sid, "/dir", 1, true).await.status,
-        StatusCode::CONFLICT
-    );
+    assert!(early.json.get("directory").is_none());
+    // 資料夾無論是否要求覆寫，都明確標示，前端不得再詢問覆寫。
+    for overwrite in [false, true] {
+        let folder = env.create(sid, "/dir", 1, overwrite).await;
+        assert_eq!(folder.status, StatusCode::CONFLICT);
+        assert_eq!(folder.json["directory"], true);
+        assert!(folder.json["error"].is_string());
+    }
     assert_eq!(env.create(sid, "/a", 1, true).await.status, 201);
 
     // 建立時不存在、提交時出現。

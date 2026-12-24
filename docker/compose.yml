@@ -10,6 +10,8 @@ services:
       CRACAMOLE_ADMIN_PASSWORD: ${CRACAMOLE_ADMIN_PASSWORD:?Set a password of at least 12 characters}
       CRACAMOLE_SECURE_COOKIE: ${CRACAMOLE_SECURE_COOKIE:-false}
       CRACAMOLE_TRUSTED_PROXIES: ${CRACAMOLE_TRUSTED_PROXIES:-}
+      # SFTP single-file limit in bytes; empty means the default (2 GiB).
+      CRACAMOLE_MAX_FILE_BYTES: ${CRACAMOLE_MAX_FILE_BYTES:-}
       # WebRTC media path: off unless CRACAMOLE_WEBRTC=1; the TURN relay (internet
       # traversal behind an NPM) stays off unless CRACAMOLE_TURN_URL is set.
       # The credential comes from the environment/.env, never from Git.
