@@ -10,6 +10,7 @@ mod probe;
 pub mod prompt;
 mod session;
 pub mod settings;
+mod sftp;
 mod sysinfo;
 
 pub use args::ARGS;
@@ -39,6 +40,10 @@ impl ProtocolPlugin for SshPlugin {
             default_port: 22,
             identity: IdentityKind::HostKey,
         }
+    }
+
+    fn handles_files(&self) -> bool {
+        true
     }
 
     fn run(&self, ctx: SessionCtx, params: Params) -> BoxFuture<Result<(), SessionError>> {

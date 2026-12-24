@@ -1,0 +1,151 @@
+//! Opening the SFTP channel and translating SFTP results.
+
+use crate::collector::close;
+use guac_session::FileError;
+use russh::client::{self, Msg};
+use russh::{Channel, ChannelMsg};
+use russh_sftp::client::error::Error;
+use russh_sftp::client::RawSftpSession;
+use russh_sftp::protocol::StatusCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{oneshot, Mutex};
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+
+/// The whole wait of a request for the channel, the subsystem and the version exchange.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT_SECS: u64 = 30;
+pub(super) const POSIX_RENAME: &str = "posix-rename@openssh.com";
+
+/// One SFTP session.
+pub(super) struct Conn {
+    pub(super) raw: RawSftpSession,
+    pub(super) posix_rename: bool,
+    /// The stream broke; the next request opens a new channel.
+    dead: AtomicBool,
+}
+
+impl Conn {
+    pub(super) fn check<T>(&self, result: Result<T, Error>) -> Result<T, FileError> {
+        result.map_err(|e| {
+            let mapped = match &e {
+                Error::Status(s) => match s.status_code {
+                    StatusCode::NoSuchFile => FileError::NotFound,
+                    StatusCode::PermissionDenied => FileError::Forbidden,
+                    StatusCode::OpUnsupported
+                    | StatusCode::NoConnection
+                    | StatusCode::ConnectionLost => FileError::Unavailable,
+                    _ => FileError::Failed,
+                },
+                Error::Timeout | Error::Limited(_) => FileError::Failed,
+                Error::IO(_) | Error::UnexpectedPacket | Error::UnexpectedBehavior(_) => {
+                    self.dead.store(true, Ordering::Relaxed);
+                    FileError::Unavailable
+                }
+            };
+            tracing::debug!("SFTP request failed: {mapped}");
+            mapped
+        })
+    }
+}
+
+pub(super) struct Link<H: client::Handler> {
+    handle: Arc<client::Handle<H>>,
+    stop: CancellationToken,
+    current: Mutex<Option<Arc<Conn>>>,
+    /// An opening is still unanswered. Only one may be outstanding, so that a server which never
+    /// answers cannot make them accumulate.
+    opening: Arc<AtomicBool>,
+}
+
+impl<H: client::Handler + 'static> Link<H> {
+    pub(super) fn new(handle: Arc<client::Handle<H>>, stop: CancellationToken) -> Self {
+        Self {
+            handle,
+            stop,
+            current: Mutex::new(None),
+            opening: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(super) async fn get(&self) -> Result<Arc<Conn>, FileError> {
+        let mut current = self.current.lock().await;
+        if let Some(conn) = current.as_ref() {
+            if !conn.dead.load(Ordering::Relaxed) {
+                return Ok(conn.clone());
+            }
+            *current = None;
+        }
+        if self.opening.swap(true, Ordering::SeqCst) {
+            return Err(FileError::Unavailable);
+        }
+        let (reply, answer) = oneshot::channel();
+        let (handle, opening, stop) =
+            (self.handle.clone(), self.opening.clone(), self.stop.clone());
+        // Its own task: an approval that arrives after the timeout still has to be closed.
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = stop.cancelled() => {}
+                _ = establish(&handle, reply) => {}
+            }
+            opening.store(false, Ordering::SeqCst);
+        });
+        match timeout(OPEN_TIMEOUT, answer).await {
+            Ok(Ok(Some(conn))) => {
+                *current = Some(conn.clone());
+                Ok(conn)
+            }
+            _ => {
+                tracing::debug!("SFTP is unavailable");
+                Err(FileError::Unavailable)
+            }
+        }
+    }
+}
+
+async fn subsystem_accepted(channel: &mut Channel<Msg>) -> bool {
+    if channel.request_subsystem(true, "sftp").await.is_err() {
+        return false;
+    }
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Success) => return true,
+            Some(ChannelMsg::Failure | ChannelMsg::Close) | None => return false,
+            Some(_) => {}
+        }
+    }
+}
+
+async fn establish<H: client::Handler>(
+    handle: &client::Handle<H>,
+    reply: oneshot::Sender<Option<Arc<Conn>>>,
+) {
+    let Ok(mut channel) = handle.channel_open_session().await else {
+        let _ = reply.send(None);
+        return;
+    };
+    if reply.is_closed()
+        || !matches!(
+            timeout(OPEN_TIMEOUT, subsystem_accepted(&mut channel)).await,
+            Ok(true)
+        )
+    {
+        close(channel).await;
+        let _ = reply.send(None);
+        return;
+    }
+    // Dropping the session (on any failure below, or a requester that gave up) closes the channel.
+    let raw = RawSftpSession::new(channel.into_stream());
+    raw.set_timeout(REQUEST_TIMEOUT_SECS);
+    let conn = match timeout(OPEN_TIMEOUT, raw.init()).await {
+        Ok(Ok(version)) => Some(Arc::new(Conn {
+            posix_rename: version.extensions.contains_key(POSIX_RENAME),
+            raw,
+            dead: AtomicBool::new(false),
+        })),
+        _ => None,
+    };
+    let _ = reply.send(conn);
+}

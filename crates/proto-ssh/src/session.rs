@@ -2,6 +2,7 @@ use crate::hostkey::{self, Entry, Verdict};
 use crate::keys::{load_private_key, KeyError};
 use crate::prompt::Prompter;
 use crate::settings::{SshSettings, SYSTEM_KNOWN_HOSTS};
+use crate::sftp;
 use guac_protocol::Status;
 use guac_session::{connect_tcp, Params, SessionCtx, SessionError, SessionTx};
 use guac_terminal::{run_terminal, RemoteCmd, RemoteIo, TerminalConfig, TextEncoding};
@@ -263,6 +264,8 @@ async fn ssh_task(
     to_term: mpsc::Sender<Vec<u8>>,
     cmd_rx: mpsc::Receiver<RemoteCmd>,
     monitor: Option<SessionTx>,
+    sftp: Option<sftp::Pending>,
+    sftp_shutdown: sftp::Shutdown,
 ) -> Result<(), SessionError> {
     let mut io = Io {
         prompter: Prompter::new(to_term.clone(), cmd_rx),
@@ -489,6 +492,12 @@ async fn ssh_task(
         collector.spawn(crate::collector::run(handle.clone(), tx));
     }
 
+    // ---- file exchange ----
+    // Not aborted with this task: it has uploads to clean up.
+    if let Some(sftp) = sftp {
+        sftp.start(handle.clone());
+    }
+
     // ---- pump ----
     let (_, mut cmd_rx, _) = io.prompter.into_parts();
     loop {
@@ -534,6 +543,7 @@ async fn ssh_task(
             let _ = to_term.send(tail).await;
         }
     }
+    sftp_shutdown.stop_and_wait().await;
     let _ = handle
         .disconnect(Disconnect::ByApplication, "", "English")
         .await;
@@ -542,7 +552,7 @@ async fn ssh_task(
 
 /// Run an SSH terminal session.
 pub async fn run_ssh(
-    ctx: SessionCtx,
+    mut ctx: SessionCtx,
     settings: SshSettings,
     params: Params,
 ) -> Result<(), SessionError> {
@@ -554,10 +564,22 @@ pub async fn run_ssh(
     cfg.options.backspace = settings.backspace;
 
     let tx = ctx.tx.clone();
+    // Without `enable-sftp` the receiver is dropped at once.
+    let (sftp, sftp_shutdown) =
+        sftp::prepare(ctx.take_files(), sftp::Options::from_params(&params));
+    let _stop_sftp = sftp_shutdown.guard();
     // A second channel only when both the connection and the client asked for it: a forced
     // command in authorized_keys runs again for every exec.
     let monitor = (params.get_bool("enable-system-info") && tx.caps().sysinfo).then(|| tx.clone());
-    let mut io = tokio::spawn(ssh_task(settings, encoding, to_term, cmd_rx, monitor));
+    let mut io = tokio::spawn(ssh_task(
+        settings,
+        encoding,
+        to_term,
+        cmd_rx,
+        monitor,
+        sftp,
+        sftp_shutdown.clone(),
+    ));
     let mut term = Box::pin(run_terminal(
         ctx,
         cfg,
@@ -567,7 +589,7 @@ pub async fn run_ssh(
         },
     ));
     let mut io_done = false;
-    loop {
+    let result = loop {
         tokio::select! {
             r = &mut term => {
                 // The terminal also ends cleanly when the SSH task simply dropped its channel,
@@ -577,21 +599,24 @@ pub async fn run_ssh(
                     if let Ok(Ok(Err(e))) =
                         tokio::time::timeout(Duration::from_secs(2), &mut io).await
                     {
-                        return Err(e);
+                        break Err(e);
                     }
                 }
-                io.abort();
-                return r;
+                break r;
             }
             r = &mut io, if !io_done => {
                 io_done = true;
                 match r {
-                    Ok(Err(e)) => return Err(e),
+                    Ok(Err(e)) => break Err(e),
                     Ok(Ok(())) => {} // remote closed: let the terminal flush its final frame
-                    Err(j) if j.is_panic() => return Err(err(Status::ServerError, "Internal error.")),
+                    Err(j) if j.is_panic() => break Err(err(Status::ServerError, "Internal error.")),
                     Err(_) => {}
                 }
             }
         }
-    }
+    };
+    // Unfinished uploads are removed while the connection is still open.
+    sftp_shutdown.stop_and_wait().await;
+    io.abort();
+    result
 }

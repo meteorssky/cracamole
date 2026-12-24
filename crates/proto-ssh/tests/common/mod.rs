@@ -1,6 +1,8 @@
 //! In-process SSH server (russh) used to exercise the client plugin.
 #![allow(dead_code)]
 
+pub mod sftp;
+
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, Msg, Server as _, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
@@ -60,6 +62,7 @@ pub struct Recorded {
     pub monitor_requests: Vec<String>,
     /// Extra channels the client has closed.
     pub channels_closed: usize,
+    pub sftp_started: usize,
     pub auth_methods_tried: Vec<String>,
     pub auth_user: Option<String>,
     pub pty: Option<(String, u32, u32)>,
@@ -86,6 +89,7 @@ pub struct Behaviour {
     pub methods: Vec<MethodKind>,
     pub allow_none: bool,
     pub monitor: Monitor,
+    pub sftp: sftp::Subsystem,
 }
 
 impl Default for Behaviour {
@@ -104,6 +108,7 @@ impl Default for Behaviour {
             ],
             allow_none: false,
             monitor: Monitor::Linux,
+            sftp: sftp::Subsystem::default(),
         }
     }
 }
@@ -115,7 +120,6 @@ pub struct TestServer {
     _task: tokio::task::JoinHandle<()>,
 }
 
-#[derive(Clone)]
 struct Srv {
     beh: Behaviour,
     rec: Arc<Mutex<Recorded>>,
@@ -123,12 +127,23 @@ struct Srv {
     /// The first channel is the terminal; every later one is an extra.
     terminal: Option<ChannelId>,
     monitors: Vec<ChannelId>,
+    /// Extra channels not yet claimed by a subsystem, and those that were.
+    spare: std::collections::HashMap<ChannelId, Channel<Msg>>,
+    subsystems: Vec<ChannelId>,
 }
 
 impl server::Server for Srv {
     type Handler = Self;
     fn new_client(&mut self, _: Option<SocketAddr>) -> Self {
-        self.clone()
+        Self {
+            beh: self.beh.clone(),
+            rec: self.rec.clone(),
+            kbd_step: self.kbd_step,
+            terminal: self.terminal,
+            monitors: self.monitors.clone(),
+            spare: Default::default(),
+            subsystems: self.subsystems.clone(),
+        }
     }
 }
 
@@ -235,6 +250,15 @@ impl server::Handler for Srv {
         if self.terminal.is_none() {
             self.terminal = Some(channel.id());
         } else {
+            if let Some(delay) = self.beh.sftp.open_delay() {
+                tokio::spawn(async move {
+                    let _channel = channel;
+                    tokio::time::sleep(delay).await;
+                    reply.accept().await;
+                    std::future::pending::<()>().await;
+                });
+                return Ok(());
+            }
             match self.beh.monitor {
                 Monitor::RefuseOpen => {
                     reply
@@ -252,8 +276,33 @@ impl server::Handler for Srv {
                 }
                 _ => {}
             }
+            self.spare.insert(channel.id(), channel);
         }
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let wanted = name == "sftp" && self.beh.sftp.accepts();
+        // A refused channel stays open: closing it is the client's job.
+        let stream = wanted
+            .then(|| self.spare.remove(&channel))
+            .flatten()
+            .map(Channel::into_stream);
+        match stream {
+            Some(stream) => {
+                self.rec.lock().unwrap().sftp_started += 1;
+                self.subsystems.push(channel);
+                session.channel_success(channel)?;
+                self.beh.sftp.serve(stream);
+            }
+            _ => session.channel_failure(channel)?,
+        }
         Ok(())
     }
 
@@ -382,6 +431,9 @@ impl server::Handler for Srv {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.subsystems.contains(&channel) {
+            return Ok(());
+        }
         if self.monitors.contains(&channel) {
             let line = String::from_utf8_lossy(data).trim().to_string();
             let n = {
@@ -453,6 +505,8 @@ pub async fn start_server(beh: Behaviour) -> TestServer {
         kbd_step: 0,
         terminal: None,
         monitors: vec![],
+        spare: Default::default(),
+        subsystems: vec![],
     };
     let cfg = Arc::new(config);
     let task = tokio::spawn(async move {
