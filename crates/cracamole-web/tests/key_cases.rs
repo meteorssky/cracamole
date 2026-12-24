@@ -592,6 +592,7 @@ async fn corrupt_key_file_stops_startup_without_quoting_it() {
             .into(),
         shutdown: Default::default(),
         media_registry: Default::default(),
+        max_file_bytes: cracamole_web::DEFAULT_MAX_FILE_BYTES,
         webrtc: cracamole_web::WebRtcConfig {
             enabled: false,
             turn: None,

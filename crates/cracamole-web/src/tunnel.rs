@@ -1,5 +1,5 @@
 use crate::{
-    auth,
+    auth, files,
     store::{
         keys::{KeyStore, KEY_ID},
         Connection,
@@ -204,16 +204,17 @@ pub async fn upgrade(
         None
     };
 
-    // `media_tx` is moved into `connect` (consumed by `open_stream`).
+    // 檔案請求通道：TCP daemon 或不支援的外掛會丟棄接收端（通道關閉）。
+    let (files_tx, files_rx) = tokio::sync::mpsc::channel(files::REQUEST_CAPACITY);
+    let links = SessionLinks {
+        media: media_tx,
+        files: Some(files_rx),
+    };
+
+    // `links` is moved into `connect` (consumed by `open_stream`).
     let backend = match tokio::time::timeout(
         Duration::from_secs(15),
-        connect(
-            &app.backend,
-            &connection.protocol,
-            params,
-            size,
-            media_tx.into(),
-        ),
+        connect(&app.backend, &connection.protocol, params, size, links),
     )
     .await
     {
@@ -237,6 +238,10 @@ pub async fn upgrade(
             ));
         }
     };
+    // 必須在連線 id 送給瀏覽器之前登記；任何結束路徑丟棄它即移除。
+    let registration = app
+        .files
+        .register(&backend.2, files_tx, cancel.clone(), expires);
     Ok(ws
         .protocols(["guacamole"])
         .read_buffer_size(8192)
@@ -277,6 +282,7 @@ pub async fn upgrade(
                 expires,
                 cancel,
                 app.shutdown.clone(),
+                registration,
             )
             .await;
             // Phase 3 Stage 0d: tear the media path down when the tunnel ends
@@ -537,6 +543,7 @@ async fn bridge(
     expires: std::time::Instant,
     cancel: tokio_util::sync::CancellationToken,
     shutdown: tokio_util::sync::CancellationToken,
+    files: files::Registration,
 ) -> Result<(), String> {
     send(&mut socket, Instruction::new("", [id])).await?;
     let mut parser = Parser::new();
@@ -590,6 +597,8 @@ async fn bridge(
             }
         }
     }
+    // 關閉交握可能要等一下；檔案傳輸立即中止。
+    drop(files);
     let _ = writer.shutdown().await;
     if !peer_closed
         && socket

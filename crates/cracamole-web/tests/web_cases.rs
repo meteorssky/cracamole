@@ -58,6 +58,7 @@ async fn app_with_registry(
         backend: backend.into(),
         shutdown,
         media_registry,
+        max_file_bytes: cracamole_web::DEFAULT_MAX_FILE_BYTES,
         webrtc: WebRtcConfig {
             enabled: true,
             turn: None,
@@ -86,6 +87,7 @@ async fn app_with_webrtc(
         backend: backend.into(),
         shutdown,
         media_registry: Arc::new(MediaRegistry::default()),
+        max_file_bytes: cracamole_web::DEFAULT_MAX_FILE_BYTES,
         webrtc,
     })
     .await
@@ -646,6 +648,7 @@ async fn web_login_rate_limit_and_corrupt_storage_fail_explicitly() {
         backend: "127.0.0.1:1".parse::<SocketAddr>().unwrap().into(),
         shutdown: CancellationToken::new(),
         media_registry: Arc::new(MediaRegistry::default()),
+        max_file_bytes: cracamole_web::DEFAULT_MAX_FILE_BYTES,
         webrtc: WebRtcConfig {
             enabled: true,
             turn: None,
@@ -675,6 +678,7 @@ async fn web_trusted_proxy_preserves_independent_login_limits() {
         backend: "127.0.0.1:1".parse::<SocketAddr>().unwrap().into(),
         shutdown: CancellationToken::new(),
         media_registry: Arc::new(MediaRegistry::default()),
+        max_file_bytes: cracamole_web::DEFAULT_MAX_FILE_BYTES,
         webrtc: WebRtcConfig {
             enabled: true,
             turn: None,

@@ -5,6 +5,8 @@ mod auth;
 /// Startup environment parsing (the WebRTC switch and TURN relay); see
 /// [`WebRtcConfig`].
 mod config;
+/// 工作階段檔案清單、分段上傳與下載 ticket。
+mod files;
 /// `/api/keys`: the SSH private key vault.
 mod keys;
 /// Phase 3 Stage 0d: the daemon→browser H.264 media path (registry, entry and
@@ -19,6 +21,7 @@ pub mod rtc;
 mod trust;
 mod tunnel;
 pub use config::{TurnConfig, WebRtcConfig};
+pub use files::{parse_max_file_bytes, DEFAULT_MAX_FILE_BYTES};
 pub use proxy::parse_trusted_proxies;
 
 use axum::{
@@ -78,6 +81,8 @@ pub struct WebConfig {
     /// The server-side WebRTC switch and optional TURN relay, parsed from the
     /// environment once at startup (`CRACAMOLE_WEBRTC`, `CRACAMOLE_TURN_*`).
     pub webrtc: WebRtcConfig,
+    /// 單檔上傳／下載上限（`CRACAMOLE_MAX_FILE_BYTES`，見 [`parse_max_file_bytes`]）。
+    pub max_file_bytes: u64,
 }
 
 struct App {
@@ -96,6 +101,7 @@ struct App {
     shutdown: CancellationToken,
     media: Arc<media::MediaRegistry>,
     webrtc: WebRtcConfig,
+    files: Arc<files::Files>,
 }
 
 pub(crate) struct AuthorizedSameOrigin {
@@ -217,6 +223,7 @@ pub async fn router(config: WebConfig) -> Result<Router, String> {
         shutdown: config.shutdown,
         media: config.media_registry,
         webrtc: config.webrtc,
+        files: files::Files::new(config.max_file_bytes),
     });
     Ok(Router::new()
         .route("/", get(|| async { Html(assets::index()) }))
@@ -252,6 +259,7 @@ pub async fn router(config: WebConfig) -> Result<Router, String> {
         .route("/api/keys", get(keys::list).post(keys::create))
         .route("/api/keys/{id}", put(keys::update).delete(keys::remove))
         .route("/api/logs", get(get_logs))
+        .merge(files::routes())
         .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(middleware::from_fn(security_headers))
         .with_state(app))
