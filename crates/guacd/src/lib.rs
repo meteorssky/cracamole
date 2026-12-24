@@ -14,4 +14,4 @@ pub use server::{serve, serve_streams, Registry, ServerConfig};
 pub use proto_rdp::{normalize_fingerprint, probe_certificate, CertInfo};
 
 #[cfg(feature = "ssh")]
-pub use proto_ssh::{probe_host_key, HostKeyInfo};
+pub use proto_ssh::{inspect_private_key, probe_host_key, HostKeyInfo, InspectError, KeyInfo};

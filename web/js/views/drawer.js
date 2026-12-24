@@ -143,6 +143,8 @@ export function setDrawerOverlay(overlay) {
 
 export const TOOLBAR_LABELS_MIN = 720; // below: icons only
 export const TOOLBAR_SESSION_MIN = 480; // below: fullscreen and disconnect move into the menu
+export const TOOLBAR_RECENT_MIN = 1000; // from here: recent hosts are one click away on the row
+export const TOOLBAR_TOOLS_MIN = 1500; // from here: the connection tools are on the row too
 export const SHORT_VIEWPORT = 500;
 
 // Pure: decides from the toolbar's own width what stays on the row.
@@ -152,6 +154,8 @@ export function toolbarLayout(width, { hasSession = false, connected = false } =
     labels: width >= TOOLBAR_LABELS_MIN,
     sessionGroup: roomy,
     pasteGroup: hasSession && connected,
+    recent: width >= TOOLBAR_RECENT_MIN ? 'bar' : 'menu',
+    tools: width >= TOOLBAR_TOOLS_MIN ? 'bar' : 'menu',
     // without a session the middle group is gone, so fullscreen is reached through the menu
     fullscreen: roomy ? 'bar' : 'menu',
     disconnect: !hasSession ? 'none' : roomy ? 'bar' : 'menu',
@@ -194,6 +198,26 @@ function place(id, inMenu) {
   return button;
 }
 
+// Move a whole group between the row and the menu. Menu roles are only valid inside the menu.
+function placeGroup(id, inMenu, menuAnchor, barAnchor) {
+  const group = $(id);
+  const anchor = inMenu ? menuAnchor : barAnchor;
+  if (group.parentElement === anchor.parentElement) return;
+  anchor.before(group);
+  for (const button of group.querySelectorAll('button')) {
+    button.classList.toggle('statusbar__item', inMenu);
+    const checkable = button.hasAttribute('aria-checked');
+    if (inMenu) {
+      button.setAttribute('role', checkable ? 'menuitemcheckbox' : 'menuitem');
+      button.tabIndex = -1;
+    } else {
+      if (checkable) button.setAttribute('role', 'switch');
+      else button.removeAttribute('role');
+      button.removeAttribute('tabindex');
+    }
+  }
+}
+
 function renderFullscreen() {
   const button = $('toggle-fullscreen');
   const inMenu = button.classList.contains('statusbar__item');
@@ -222,6 +246,8 @@ function renderToolbar() {
   $('paste-group').hidden = !layout.pasteGroup;
   $('menu-connection').hidden = !toolbarState.connected;
   $('menu-session').hidden = !toolbarState.hasSession && layout.fullscreen !== 'menu';
+  placeGroup('menu-connection', layout.tools === 'menu', $('menu-session'), $('toolbar-session'));
+  placeGroup('recent-connections', layout.recent === 'menu', $('keep-separator'), $('toolbar-spacer'));
   place('toggle-fullscreen', layout.fullscreen === 'menu');
   renderFullscreen();
   const disconnect = place('disconnect', layout.disconnect === 'menu');

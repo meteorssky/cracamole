@@ -15,7 +15,8 @@ mod windows_private;
 #[path = "../../crates/cracamole-desktop/src/windows_store.rs"]
 mod windows_store;
 
-use cracamole_store::PublicConnection;
+use cracamole_desktop::session::{uses_key_vault, KEY_VAULT_EDIT_UNSUPPORTED, KEY_VAULT_UNSUPPORTED};
+use cracamole_store::{keys::KEY_ID, PublicConnection};
 use remote::{Event, RemoteInput};
 use cracamole_store::credentials::Credentials;
 use std::path::PathBuf;
@@ -546,6 +547,12 @@ impl Library {
             return;
         };
         let connection = remote::load_connection(public, self.store.as_deref());
+        // 金鑰庫連線不探測、不連線，避免送出缺少憑證的嘗試。
+        if uses_key_vault(&connection.params) {
+            self.notice = Some(KEY_VAULT_UNSUPPORTED.into());
+            cx.notify();
+            return;
+        }
         self.notice = None;
         // SSH 沒有已設定的主機金鑰時，先探測並讓使用者核對指紋。
         if remote::needs_identity(&connection) {
@@ -1025,6 +1032,12 @@ impl Library {
         }
         let key_path = text(&self.key_path);
         let passphrase = self.passphrase.read(cx).value().to_string();
+        // 金鑰庫與內嵌機密互斥；不替換引用，改請使用者到網頁版變更。
+        if uses_key_vault(&params) && !(secret.is_empty() && key_path.is_empty() && passphrase.is_empty()) {
+            self.error = Some(KEY_VAULT_EDIT_UNSUPPORTED.into());
+            cx.notify();
+            return;
+        }
         if !key_path.is_empty() || !passphrase.is_empty() {
             if self.protocol != "ssh" {
                 self.error = Some("私鑰檔案與密語只適用 SSH 連線。".into());
@@ -2271,6 +2284,10 @@ fn merged_params(
     if destination_changed {
         params.remove("host-key");
         params.remove("server-cert-sha256");
+    }
+    // 金鑰庫引用只適用 SSH；改用其他協定時與內嵌機密一樣不沿用。
+    if protocol != "ssh" {
+        params.remove(KEY_ID);
     }
     params.insert("hostname".to_string(), host.to_string());
     params.insert("port".to_string(), port.to_string());
@@ -3906,6 +3923,96 @@ mod tests {
             assert!(window.try_find("login").is_some() && window.try_find("logout").is_none());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn key_vault_connection_is_kept_on_edit_and_never_dialled(cx: &mut TestAppContext) {
+        use cracamole_store::keys::{KeyStore, NewKey, KEY_ID};
+        use gpui_kit::component::input::InputState;
+        cx.executor().allow_parking();
+        let (window, content, directory) = logged_in(cx, 600);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let data_dir = directory.path().join("desktop");
+        let key = super::remote::block_on(async {
+            KeyStore::open(data_dir)
+                .await
+                .unwrap()
+                .create(NewKey {
+                    name: "fixture".into(),
+                    private_key: "fixture-key".into(),
+                    passphrase: None,
+                    algorithm: "ssh-ed25519".into(),
+                    fingerprint: "SHA256:fixture".into(),
+                })
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        let store = content.read_with(cx, |library, _| library.store.clone().unwrap());
+        let params = std::collections::BTreeMap::from([
+            ("hostname".to_string(), "127.0.0.1".to_string()),
+            ("port".to_string(), listener.local_addr().unwrap().port().to_string()),
+            (KEY_ID.to_string(), key.id.clone()),
+        ]);
+        let draft = cracamole_store::Draft { name: "vault".into(), protocol: "ssh".into(), params };
+        let id = super::remote::block_on(store.save(None, draft)).unwrap().unwrap().id;
+        let entries = super::remote::block_on(store.list()).unwrap();
+        content.update(cx, |library, _| {
+            library.connections = entries;
+            library.selected = Some(id.clone());
+        });
+
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("session-action", cx);
+            window.render_frame(cx);
+            let library = content.read(cx);
+            assert_eq!(library.notice.as_deref(), Some(super::KEY_VAULT_UNSUPPORTED));
+            assert!(!library.probing && library.pending.is_none() && library.live.is_none());
+
+            // 填寫內嵌密碼或密語：拒絕，已存資料不變。
+            for field in ["secret", "passphrase"] {
+                content.update(cx, |library, cx| library.edit_selected(window, cx));
+                let state = {
+                    let library = content.read(cx);
+                    if field == "secret" { library.secret.clone() } else { library.passphrase.clone() }
+                };
+                state.update(cx, |s: &mut InputState, cx| s.set_value("typed", window, cx));
+                content.update(cx, |library, cx| library.save(window, cx));
+                assert_eq!(content.read(cx).error.as_deref(), Some(super::KEY_VAULT_EDIT_UNSUPPORTED));
+                state.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
+            }
+
+            // 只改名稱：引用保留，不送出任何機密欄位。
+            content.update(cx, |library, cx| library.edit_selected(window, cx));
+            let name = content.read(cx).name.clone();
+            name.update(cx, |s: &mut InputState, cx| s.set_value("renamed", window, cx));
+            content.update(cx, |library, cx| library.save(window, cx));
+            assert!(content.read(cx).error.is_none(), "{:?}", content.read(cx).error);
+        })
+        .unwrap();
+
+        let saved = super::remote::block_on(store.get(&id)).unwrap().unwrap();
+        assert_eq!(saved.name, "renamed");
+        assert_eq!(saved.params[KEY_ID], key.id);
+        for secret in ["password", "private-key", "passphrase"] {
+            assert!(!saved.params.contains_key(secret), "{secret}");
+        }
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn switching_protocol_drops_the_key_vault_reference() {
+        use super::{merged_params, sample};
+        let mut base = sample("1", "vault", "ssh", "h", "u");
+        base.params.insert("port".into(), "22".into());
+        base.params.insert("key-id".into(), "0f8fad5b-d9cb-469f-a165-70867728950e".into());
+        let moved = merged_params(Some(&base), "ssh", "other", "2222", "u", "");
+        assert_eq!(moved.get("key-id"), base.params.get("key-id"));
+        assert!(!moved.contains_key("password"));
+        let changed = merged_params(Some(&base), "telnet", "h", "23", "u", "");
+        assert!(!changed.contains_key("key-id"));
     }
 
     #[gpui_kit::test]

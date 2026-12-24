@@ -114,6 +114,7 @@ pub static ASSETS: &[Asset] = &[
         CSS,
         "css/components/banner.css"
     ),
+    asset!("css/components/keys.css", CSS, "css/components/keys.css"),
     asset!(
         "css/components/health.css",
         CSS,
@@ -127,6 +128,8 @@ pub static ASSETS: &[Asset] = &[
     asset!("js/main.js", JS, "js/main.js"),
     asset!("js/api.js", JS, "js/api.js"),
     asset!("js/state.js", JS, "js/state.js"),
+    asset!("js/keystore.js", JS, "js/keystore.js"),
+    asset!("js/util/keys.js", JS, "js/util/keys.js"),
     asset!("js/util/dom.js", JS, "js/util/dom.js"),
     asset!("js/util/format.js", JS, "js/util/format.js"),
     asset!("js/util/encodings.js", JS, "js/util/encodings.js"),
@@ -158,6 +161,9 @@ pub static ASSETS: &[Asset] = &[
         JS,
         "js/views/editor-identity.js"
     ),
+    asset!("js/views/keys.js", JS, "js/views/keys.js"),
+    asset!("js/views/key-form.js", JS, "js/views/key-form.js"),
+    asset!("js/views/editor-keys.js", JS, "js/views/editor-keys.js"),
     asset!("js/views/options.js", JS, "js/views/options.js"),
     asset!(
         "js/views/option-sections.js",

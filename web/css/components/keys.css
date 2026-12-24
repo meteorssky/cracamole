@@ -1,0 +1,76 @@
+/* 金鑰庫對話框：清單與新增／編輯表單。表單與按鈕沿用共用元件。 */
+.dialog--keys {
+  inline-size: min(36rem, calc(100vw - 1.5rem));
+}
+
+.keys {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--space-3);
+}
+
+.keys__list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.keys__names {
+  margin-block: var(--space-2) 0;
+  padding-inline-start: var(--space-5);
+  overflow-wrap: anywhere;
+}
+
+.key-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  padding-block: var(--space-2);
+  border-block-end: 1px solid var(--border);
+}
+
+.key-row__title,
+.key-row__meta,
+.key-row__actions,
+.keys__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.key-row__name,
+.key-row__full {
+  overflow-wrap: anywhere;
+}
+
+.key-row__meta {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.key-row__meta code,
+.key-row__full {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.key-row__full {
+  user-select: all;
+}
+
+.keys__add {
+  justify-self: start;
+}
+
+.keys__buttons {
+  justify-content: flex-end;
+}
+
+@media (pointer: coarse) {
+  .dialog--keys .input {
+    min-block-size: var(--tap);
+  }
+}

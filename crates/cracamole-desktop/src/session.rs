@@ -1,10 +1,21 @@
 //! 使用行程內雙向串流連接既有協定外掛，不建立對外監聽埠。
-use cracamole_store::Connection;
+use cracamole_store::{keys::KEY_ID, Connection};
 use guac_protocol::Instruction;
 use guac_session::{handshake, run_session, InstructionReader, SessionConfig, SessionInput};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use tokio::io::{AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use tokio_util::sync::CancellationToken;
+
+/// 連線引用金鑰庫時，桌面版拒絕連線的提示。
+pub const KEY_VAULT_UNSUPPORTED: &str = "此連線使用金鑰庫，桌面版尚未支援，請改用網頁版連線。";
+/// 在桌面編輯器替金鑰庫連線填寫內嵌機密時的提示。
+pub const KEY_VAULT_EDIT_UNSUPPORTED: &str =
+    "此連線使用金鑰庫，桌面版無法填寫密碼、私鑰或密語；如需變更驗證方式，請改用網頁版。";
+
+/// 只要帶有 `key-id` 參數就視為引用金鑰庫（不論值為何）。
+pub fn uses_key_vault(params: &BTreeMap<String, String>) -> bool {
+    params.contains_key(KEY_ID)
+}
 
 /// 取出手續時期的文字指令；二元幀在手續期出現視為協定錯誤。
 fn text_unit(unit: Option<SessionInput>) -> Result<Option<Instruction>, String> {
@@ -23,6 +34,10 @@ pub struct Session {
 
 impl Session {
     pub async fn connect(connection: &Connection, width: u32, height: u32) -> Result<Self, String> {
+        // 桌面版不解析金鑰庫；缺少憑證的連線嘗試可能讓遠端鎖定帳號。
+        if uses_key_vault(&connection.params) {
+            return Err(KEY_VAULT_UNSUPPORTED.into());
+        }
         let plugin = guacd::Registry::builtin()
             .get(&connection.protocol)
             .ok_or("unsupported protocol")?;

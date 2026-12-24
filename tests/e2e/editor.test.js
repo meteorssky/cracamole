@@ -36,6 +36,7 @@ function createEditorDom() {
     'login-failure-regex': createField(),
     domain: createField(),
     auth: createField('password'),
+    'key-id': createField(),
     security: createField('nla'),
     'ignore-cert': createField(),
     'server-cert-sha256': createField(),
@@ -95,6 +96,8 @@ function createEditorDom() {
       return null;
     },
     setAttribute() {},
+    append() {},
+    removeAttribute() {},
   });
 
   const nodes = new Map([
@@ -112,6 +115,10 @@ function createEditorDom() {
     ['editor-account', node()],
     ['password-field', node()],
     ['key-fields', node()],
+    ['vault-field', node()],
+    ['f-key-id', node()],
+    ['error-key-id', node()],
+    ['manage-keys', node()],
     ['editor-extra', node()],
     ['editor-extra-toggle', node()],
     ['clear-secrets-row', node()],

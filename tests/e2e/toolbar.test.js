@@ -11,7 +11,15 @@ const live = { hasSession: true, connected: true };
 test('wide bar keeps labels, fullscreen and disconnect', async () => {
   const { toolbarLayout } = await load();
   assert.deepStrictEqual(toolbarLayout(1280, live),
-    { labels: true, sessionGroup: true, pasteGroup: true, fullscreen: 'bar', disconnect: 'bar' });
+    { labels: true, sessionGroup: true, pasteGroup: true, recent: 'bar', tools: 'menu', fullscreen: 'bar', disconnect: 'bar' });
+});
+
+test('recent hosts and connection tools are on the row when they fit', async () => {
+  const { toolbarLayout, TOOLBAR_RECENT_MIN, TOOLBAR_TOOLS_MIN } = await load();
+  const at = width => { const { recent, tools } = toolbarLayout(width, live); return [recent, tools]; };
+  assert.deepStrictEqual(at(TOOLBAR_RECENT_MIN - 1), ['menu', 'menu']);
+  assert.deepStrictEqual(at(TOOLBAR_RECENT_MIN), ['bar', 'menu']);
+  assert.deepStrictEqual(at(TOOLBAR_TOOLS_MIN), ['bar', 'bar']);
 });
 
 test('labels go first, then fullscreen and disconnect move into the menu', async () => {

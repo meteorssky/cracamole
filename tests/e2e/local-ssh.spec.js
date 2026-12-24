@@ -8,6 +8,7 @@ test.skip(!process.env.CRACAMOLE_LOCAL_SSH_PORT, '需由 Rust 本機 SSH 測試�
 test('local SSH renders composited terminal and closes normally', async ({ page, request }) => {
   await ready(request);
   await page.addInitScript(() => {
+    localStorage.setItem('cracamole.keepSessions', '1'); // this test covers「切換即中斷」
     const NativeWebSocket = window.WebSocket;
     window.__testCloseCodes = [];
     window.__testClipboardDenied = false;
@@ -177,8 +178,7 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
   await expect(page.getByRole('button', { name: '貼上到終端機' })).toBeDisabled();
   await page.getByLabel('剪貼簿內容').press('Escape');
   await expect(page.getByLabel('剪貼簿內容')).toBeHidden();
-  await page.locator('#toolbar-more').click();
-  await page.getByRole('menuitem', { name: '最近連線 Local SSH regression' }).click();
+  await page.getByRole('button', { name: '最近連線 Local SSH regression' }).click();
   await page.getByRole('dialog', { name: '切換連線？' })
     .getByRole('button', { name: '取消' }).click();
   await expect(page.locator('#terminal-name')).toHaveText('另一台測試主機');
@@ -191,9 +191,7 @@ test('local SSH renders composited terminal and closes normally', async ({ page,
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cracamole-recent'))))
     .toEqual([firstId, secondId]);
   await page.reload();
-  await page.locator('#toolbar-more').click();
-  await expect(page.getByRole('menuitem', { name: '最近連線 另一台測試主機' })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '最近連線 另一台測試主機' })).toBeVisible();
   const names = await page.getByRole('button', { name: /^連線 (Local SSH regression|另一台測試主機)$/ }).allTextContents();
   expect(names).toEqual(['另一台測試主機', 'Local SSH regression']);
 
@@ -264,12 +262,14 @@ test('retained sessions stay connected while switching hosts', async ({ page, re
   await expect(page.locator('.terminal-pane')).toHaveCount(2);
   await expect(page.locator('.terminal-pane:not([data-hidden])')).toHaveCount(1);
   await expect.poll(() => visibleInk(page), { timeout: 20000 }).toBeGreaterThan(100);
-  // 工具列浮在畫面上：收合／展開都不改變遠端畫面尺寸（不觸發 ResizeObserver）。
+  // 狀態列不得蓋住遠端畫面；收合後空間讓給遠端，展開後恢復原尺寸。
   const paneBox = () => page.locator('.terminal-pane:not([data-hidden])').boundingBox();
   const before = await paneBox();
+  const bar = await page.locator('#statusbar').boundingBox();
+  expect(before.y + before.height).toBeLessThanOrEqual(bar.y);
   await menuClick(page, '#collapse-chrome');
   await expect(page.locator('#statusbar')).toBeHidden();
-  expect(await paneBox()).toEqual(before);
+  expect((await paneBox()).height).toBe(before.height + bar.height);
   await page.locator('#expand-chrome').click();
   await expect(page.locator('#statusbar')).toBeVisible();
   expect(await paneBox()).toEqual(before);

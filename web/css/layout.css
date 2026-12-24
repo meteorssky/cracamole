@@ -64,7 +64,7 @@ body {
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr); /* the remote display must never widen the page */
-  grid-template-rows: minmax(0, 1fr); /* the status bar floats over the stage so it never resizes the remote display */
+  grid-template-rows: minmax(0, 1fr); /* the status bar overlays this row; .stage reserves its height */
   position: relative;
   flex: 1 1 0;
   min-block-size: 0;
@@ -206,13 +206,10 @@ body {
   container-type: size; /* lets floating panels size themselves against the stage (cqh) */
 }
 
-/* The status bar floats over the bottom of the stage; keep the helper keys above it. The space
-   stays when the bar is collapsed, so collapsing never resizes the remote screen. */
-.stage:has(> .keybar:not([hidden]))::after {
-  content: "";
-  flex: none;
-  block-size: calc(var(--statusbar-h) + env(safe-area-inset-bottom, 0px));
-  background: var(--surface-raised);
+/* Keep the remote screen, clipboard and helper keys above the status bar: a remote taskbar or the
+   last terminal row must never sit under it. Collapsing the bar gives the space to the remote. */
+.workspace:not([data-chrome="collapsed"]) .stage {
+  padding-block-end: calc(var(--statusbar-h) + env(safe-area-inset-bottom, 0px));
 }
 
 /* Zero-height anchor above the helper keys: the clipboard floats upwards from it. */
@@ -229,11 +226,6 @@ body {
   max-block-size: 50cqh;
   overflow-y: auto;
   box-shadow: var(--shadow-2);
-}
-
-/* without helper keys the anchor sits under the status bar */
-.stage__dock:has(~ .keybar[hidden]) > .clipboard {
-  inset-block-end: calc(var(--statusbar-h) + env(safe-area-inset-bottom, 0px));
 }
 
 .chrome-pill {
@@ -502,8 +494,37 @@ body {
 .statusbar .recent-connections__button {
   display: flex;
   max-inline-size: 20rem;
+}
+
+.recent-connections__name {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The same groups placed directly on the row (drawer.js decides by width). */
+.statusbar > .statusbar__section {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.statusbar > .recent-connections {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  margin-inline-start: var(--space-2);
+  padding-inline-start: var(--space-2);
+  border-inline-start: 1px solid var(--border);
+}
+
+.statusbar > .recent-connections .recent-connections__button {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 11rem;
+}
+
+.statusbar > .statusbar__section .btn[aria-checked="true"] {
+  background: var(--surface-sunken);
+  border-color: var(--border-strong);
 }
 
 /* Tablets (768px–1024px portrait/landscape/split-view) and phones (<=760px) */

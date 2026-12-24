@@ -1,5 +1,7 @@
 import { $, el } from '../util/dom.js';
+import { state } from '../state.js';
 import { defaultPort, endpoint, protocolLabel, quickAddress } from '../util/protocols.js';
+import { keyReferenceText } from '../util/keys.js';
 import { closeCardMenu, openCardMenu, openCardMenuId, setDrawerOpen } from './drawer.js';
 
 let connections = [];
@@ -150,17 +152,23 @@ function updateGroupToggle() {
 function renderRecent() {
   const recent = sorted(connections.filter(connection =>
     connection.id !== active.id && recentUsed.has(connection.id),
-  )).slice(0, 2);
+  )).slice(0, 3);
   const nav = $('recent-connections');
+  const inMenu = Boolean(nav.closest('#toolbar-menu')); // drawer.js moves the group by width
   nav.hidden = recent.length === 0;
-  nav.replaceChildren(...recent.map(connection => el('button', {
-    class: 'btn btn--quiet btn--small statusbar__item recent-connections__button',
-    type: 'button',
-    role: 'menuitem',
-    tabindex: '-1',
-    'aria-label': '最近連線 ' + connection.name,
-    onclick: () => handlers.onOpen(connection),
-  }, connection.name)));
+  nav.replaceChildren(...recent.map(connection => {
+    const status = openConnections([connection], statuses)[0]?.status;
+    return el('button', {
+      class: 'btn btn--quiet btn--small recent-connections__button' + (inMenu ? ' statusbar__item' : ''),
+      type: 'button',
+      role: inMenu ? 'menuitem' : null,
+      tabindex: inMenu ? '-1' : null,
+      title: connection.name,
+      'aria-label': '最近連線 ' + connection.name + (status ? '（' + status.text + '）' : ''),
+      onclick: () => handlers.onOpen(connection),
+    }, status ? el('span', { class: 'dot', 'data-state': status.dot, 'aria-hidden': 'true' }) : null,
+    el('span', { class: 'recent-connections__name' }, connection.name));
+  }));
 }
 
 const ICONS = {
@@ -204,7 +212,8 @@ function renderOpen() {
       class: 'open-list__item', type: 'button', 'data-open-id': connection.id,
       'data-active': connection.id === active.id ? 'true' : null,
       'aria-label': '切換至 ' + connection.name + '（' + status.text + '）',
-      title: connection.name + '\n' + endpoint(connection) + '\n' + status.text,
+      title: [connection.name, endpoint(connection),
+        keyReferenceText(connection, state.get('keys')), status.text].filter(Boolean).join('\n'),
       onclick: () => handlers.onOpen(connection),
     },
     el('span', { class: 'open-list__name' }, connection.name),
@@ -249,9 +258,10 @@ function card(connection, inPinnedGroup) {
   const status = statuses.get(connection.id) || { dot: 'idle', text: '未連線' };
   const trusted = connection.params['host-key'] || connection.params['server-cert-sha256'];
   const readOnly = connection.params['read-only'] === 'true';
+  const keyText = keyReferenceText(connection, state.get('keys'));
   const trustLabel = !trusted ? null : status.text === '身分不符' ? '已保存指紋' : '已信任';
   // 開啟按鈕的 ::after 蓋住整張卡片，滑鼠停在任何位置看到的都是這段提示。
-  const summary = [connection.name, '狀態：' + status.text,
+  const summary = [connection.name, '狀態：' + status.text, keyText,
     [trustLabel, readOnly ? '唯讀' : null].filter(Boolean).join('・')].filter(Boolean).join('\n');
   return el(
     'article',
@@ -278,6 +288,7 @@ function card(connection, inPinnedGroup) {
     ),
     el('p', { class: 'card__meta' },
       el('span', { class: 'card__endpoint' }, endpoint(connection)),
+      keyText ? el('span', { class: 'card__key', title: keyText }, keyText) : null,
       trusted ? (trustLabel === '已信任' ? policyIcon('trusted', trustLabel)
         : policyIcon('pinnedIdentity', trustLabel, 'warning')) : null,
       readOnly ? policyIcon('readOnly', '唯讀') : null),

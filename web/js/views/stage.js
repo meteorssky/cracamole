@@ -6,6 +6,8 @@ import { createSession, loadGuacamole } from '../session/guac.js';
 import { CTRL_ALT_DEL, KEYS } from '../session/keys.js';
 import { resolveWebrtcEnabled } from '../session/webrtc-gate.js';
 import { state as appState } from '../state.js';
+import { refreshKeys } from '../keystore.js';
+import { KEY_PARAM, keyProblem } from '../util/keys.js';
 import { toast } from '../ui/toast.js';
 import { confirmAction } from '../ui/dialog.js';
 import { initHealth, showHealth } from './health.js';
@@ -24,7 +26,8 @@ let hooks = { onEdit: () => {}, onActive: () => {}, onBackground: () => {}, onTr
 
 const KEEP_KEY = 'cracamole.keepSessions';
 const KEEP_CHOICES = [1, 3, 5, 8]; // 1 = switching disconnects
-let keepLimit = 1;
+const KEEP_DEFAULT = 3; // going back to the library must not end the session
+let keepLimit = KEEP_DEFAULT;
 
 const alive = record => record.state === 'connecting' || record.state === 'connected';
 const retaining = () => keepLimit > 1;
@@ -348,6 +351,7 @@ async function start(connection, { webrtc, recovery = 0 } = {}) {
   };
   sessions.set(connection.id, record);
   show(record);
+  if (!await checkKey(record)) return;
   try {
     await loadGuacamole();
   } catch {
@@ -398,6 +402,35 @@ async function start(connection, { webrtc, recovery = 0 } = {}) {
   });
   if (current !== record) return;
   if (window.matchMedia('(pointer: coarse)').matches) setKeybarVisible(true);
+}
+
+// 瀏覽器讀不到 WebSocket 升級失敗的內容，因此開隧道前先確認引用的金鑰還在。
+// 回傳 false 表示不得開啟（已顯示原因，或這個工作階段已被取代）。
+async function checkKey(record) {
+  const { id } = record.connection;
+  // 伺服器依保存的設定開隧道，所以核對最新的那一份，而不是開啟時手上的物件。
+  const latest = (appState.get('connections') || []).find(item => item.id === id);
+  if (latest) record.connection = latest;
+  const keyId = record.connection.params[KEY_PARAM];
+  if (!keyId) return true;
+  const keys = await refreshKeys();
+  const problem = keyProblem(keys, keyId);
+  if (sessions.get(id) !== record) return false;
+  if (!problem) return true;
+  if (current !== record) {
+    drop(record);
+    toast('「' + record.connection.name + '」：' + problem.status);
+    return false;
+  }
+  record.state = 'closed';
+  setControls(false);
+  setStatus(problem.status, 'error');
+  showOverlay({
+    title: problem.title, detail: problem.detail, tone: 'error', canRetry: true, canEdit: true,
+  });
+  // 剛從睡眠醒來時網路可能還沒恢復；讀不到清單不代表金鑰有問題。
+  if (!keys && record.recovery > 1) recover(record, record.recovery - 1);
+  return false;
 }
 
 // WebRTC negotiation failed: reopen the same connection on the classic display
@@ -477,11 +510,11 @@ function initKeepLimit() {
       option.setAttribute('aria-checked', String(Number(option.dataset.keep) === keepLimit));
     }
   };
-  let stored = 1;
+  let stored = KEEP_DEFAULT;
   try {
     stored = Number(localStorage.getItem(KEEP_KEY));
   } catch { /* storage may be blocked */ }
-  keepLimit = KEEP_CHOICES.includes(stored) ? stored : 1;
+  keepLimit = KEEP_CHOICES.includes(stored) ? stored : KEEP_DEFAULT;
   render();
   for (const option of options) {
     option.addEventListener('click', () => {
