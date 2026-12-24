@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="/assets/css/components/keys.css">
   <link rel="stylesheet" href="/assets/css/components/health.css">
   <link rel="stylesheet" href="/assets/css/components/sysinfo.css">
+  <link rel="stylesheet" href="/assets/css/components/files.css">
   <script type="module" src="/assets/js/main.js"></script>
 </head>
 <body>
@@ -130,6 +131,30 @@
           <p id="sysinfo-status" role="status"></p>
           <div id="sysinfo-content"></div>
         </section>
+        <section id="files-panel" class="files" role="region" aria-label="檔案" hidden>
+          <header class="files__head">
+            <strong>檔案</strong>
+            <button id="close-files" class="btn btn--quiet btn--icon" type="button" aria-label="關閉檔案面板">✕</button>
+          </header>
+          <p id="files-status" role="status" hidden></p>
+          <p id="files-announce" class="visually-hidden" role="status"></p>
+          <div id="files-browser">
+            <div class="files__tools">
+              <button id="files-up" class="btn btn--small" type="button">上一層</button>
+              <button id="files-refresh" class="btn btn--small" type="button">重新整理</button>
+              <button id="files-upload" class="btn btn--primary btn--small" type="button" hidden>上傳檔案</button>
+              <input id="files-input" type="file" multiple hidden>
+            </div>
+            <p id="files-drop-hint" class="files__hint" hidden>也可以把檔案拖放到這個面板。不支援資料夾。</p>
+            <nav aria-label="路徑"><ol id="files-crumbs" class="files__crumbs"></ol></nav>
+            <ul id="files-list" class="files__list" aria-label="遠端項目"></ul>
+            <p id="files-truncated" class="files__hint" hidden>項目太多，清單已截斷，只顯示一部分。</p>
+          </div>
+          <section id="files-uploads" aria-label="上傳" hidden>
+            <ul id="files-upload-list" class="files__list"></ul>
+            <button id="files-clear" class="btn btn--quiet btn--small" type="button" hidden>清除已結束的項目</button>
+          </section>
+        </section>
         <div class="health" role="status" aria-label="連線警告">
           <div id="health-box" class="health__box" hidden>
             <strong id="health-title" class="health__title"></strong>
@@ -237,6 +262,7 @@
           <div id="menu-connection" class="statusbar__section" role="group" aria-label="連線工具" hidden>
             <button id="toggle-stats" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="stats-panel" disabled>連線資訊</button>
             <button id="toggle-sysinfo" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="sysinfo-panel" hidden disabled>主機資訊</button>
+            <button id="toggle-files" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="files-panel" hidden disabled>檔案</button>
             <button id="toggle-keybar" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="keybar" disabled>輔助鍵</button>
             <button id="send-cad" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" hidden>Ctrl+Alt+Del</button>
             <button id="collapse-chrome" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" aria-expanded="true" disabled>最大畫面</button>
