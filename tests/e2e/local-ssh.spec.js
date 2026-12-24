@@ -264,12 +264,14 @@ test('retained sessions stay connected while switching hosts', async ({ page, re
   await expect(page.locator('.terminal-pane')).toHaveCount(2);
   await expect(page.locator('.terminal-pane:not([data-hidden])')).toHaveCount(1);
   await expect.poll(() => visibleInk(page), { timeout: 20000 }).toBeGreaterThan(100);
-  // 工具列浮在畫面上：收合／展開都不改變遠端畫面尺寸（不觸發 ResizeObserver）。
+  // 狀態列不得蓋住遠端畫面；收合後空間讓給遠端，展開後恢復原尺寸。
   const paneBox = () => page.locator('.terminal-pane:not([data-hidden])').boundingBox();
   const before = await paneBox();
+  const bar = await page.locator('#statusbar').boundingBox();
+  expect(before.y + before.height).toBeLessThanOrEqual(bar.y);
   await menuClick(page, '#collapse-chrome');
   await expect(page.locator('#statusbar')).toBeHidden();
-  expect(await paneBox()).toEqual(before);
+  expect((await paneBox()).height).toBe(before.height + bar.height);
   await page.locator('#expand-chrome').click();
   await expect(page.locator('#statusbar')).toBeVisible();
   expect(await paneBox()).toEqual(before);
