@@ -141,7 +141,7 @@ test('the recent filter and the open list follow session state', async ({ page, 
   const filters = page.getByRole('group', { name: '篩選連線' });
   const recent = filters.getByRole('button', { name: '最近', exact: true });
   const opened = page.getByRole('region', { name: /已開啟/ });
-  await expect(opened.getByRole('button', { name: `切換至 ${prefix} 最近（已連線）` })).toBeVisible();
+  await expect(opened.getByRole('button', { name: new RegExp(`^切換至 ${prefix} 最近\\s*已連線`) })).toBeVisible();
   await expect(opened.getByRole('button')).toHaveCount(1);
   await page.evaluate(async id => {
     const library = await import(new URL('./views/library.js', document.querySelector('script[type="module"]').src));

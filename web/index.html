@@ -94,7 +94,8 @@
         </div>
         <div class="drawer__foot">
           <button id="library-more" class="btn btn--quiet btn--small btn--icon" type="button" aria-label="更多操作" title="更多操作" aria-expanded="false" aria-controls="library-menu">⋯</button>
-          <div id="library-menu" class="drawer__menu" role="group" aria-label="交換連線設定" hidden>
+          <div id="library-menu" class="drawer__menu" role="group" aria-label="連線庫選項" hidden>
+            <button id="toggle-snapshots" class="btn btn--quiet btn--small" type="button" aria-pressed="true" title="返回連線庫時在主畫面顯示各連線離開時的畫面；只存在這個分頁的記憶體，中斷連線即清除">畫面縮圖</button>
             <button id="export-connections" class="btn btn--quiet btn--small" type="button">匯出設定</button>
             <button id="import-connections" class="btn btn--quiet btn--small" type="button">匯入設定</button>
           </div>
@@ -146,6 +147,15 @@
             <h2 id="empty-title">選擇一台主機</h2>
             <p id="empty-text" class="muted">從左側連線庫選擇主機，終端機會在這裡以全視窗開啟。</p>
             <div id="empty-actions" class="empty__actions" hidden></div>
+            <dl id="home-facts" class="home__facts" aria-label="連線庫摘要" hidden></dl>
+            <section id="open-previews" class="previews" aria-labelledby="open-previews-title" hidden>
+              <h2 id="open-previews-title" class="previews__title">繼續使用</h2>
+              <ul class="previews__items"></ul>
+            </section>
+            <section id="home-recent" class="previews" aria-labelledby="home-recent-title" hidden>
+              <h2 id="home-recent-title" class="previews__title">最近使用</h2>
+              <ul class="home__recent"></ul>
+            </section>
           </div>
         </div>
         <div id="overlay" class="overlay" hidden>
@@ -587,6 +597,10 @@
     </div>
   </dialog>
 
+  <div id="peek" class="peek" aria-hidden="true" hidden>
+    <canvas class="peek__picture"></canvas>
+    <div class="peek__bar"><strong id="peek-name" class="preview__name"></strong><span id="peek-time" class="preview__time"></span></div>
+  </div>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>
