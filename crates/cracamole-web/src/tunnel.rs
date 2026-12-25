@@ -1,6 +1,7 @@
 use crate::{
     auth,
     diag::DiagLog,
+    files,
     store::{
         keys::{KeyStore, KEY_ID},
         Connection,
@@ -17,7 +18,7 @@ use axum::{
 };
 use futures_util::SinkExt;
 use guac_protocol::{Instruction, Parser, MAX_BINARY_FRAME_BYTES};
-use guac_session::{InstructionReader, SessionInput};
+use guac_session::{InstructionReader, SessionInput, SessionLinks};
 use rtc::peer_connection::sdp::RTCSessionDescription;
 use serde::Deserialize;
 use serde_json::json;
@@ -36,7 +37,7 @@ const PIPE_BYTES: usize = 64 * 1024;
 
 async fn open_stream(
     link: &crate::BackendLink,
-    media: Option<tokio::sync::mpsc::Sender<bytes::Bytes>>,
+    links: SessionLinks,
 ) -> Result<BackendStream, String> {
     match link {
         crate::BackendLink::Tcp(address) => {
@@ -44,9 +45,10 @@ async fn open_stream(
                 .await
                 .map_err(|e| e.to_string())?;
             stream.set_nodelay(true).map_err(|e| e.to_string())?;
-            // A TCP daemon has no in-process media channel to hand over; the
-            // sender (if any) is simply dropped, so the daemon-side plugin
-            // sees `has_media() == false` and keeps the classic display path.
+            // A TCP daemon has no in-process channels to hand over; they are
+            // simply dropped, so the daemon-side plugin sees
+            // `has_media() == false` and keeps the classic display path, and
+            // file requests find their channel closed.
             Ok(Box::new(stream))
         }
         crate::BackendLink::Memory(sender) => {
@@ -56,7 +58,7 @@ async fn open_stream(
             // here (replacing Stage 0c's `None`); the web side keeps the
             // receiver in the media registry and pumps it into the RtcSession.
             sender
-                .send((theirs, "web".to_string(), media))
+                .send((theirs, "web".to_string(), links))
                 .await
                 .map_err(|_| "daemon is not running".to_string())?;
             Ok(Box::new(ours))
@@ -204,10 +206,17 @@ pub async fn upgrade(
         None
     };
 
-    // `media_tx` is moved into `connect` (consumed by `open_stream`).
+    // 檔案請求通道：TCP daemon 或不支援的外掛會丟棄接收端（通道關閉）。
+    let (files_tx, files_rx) = tokio::sync::mpsc::channel(files::REQUEST_CAPACITY);
+    let links = SessionLinks {
+        media: media_tx,
+        files: Some(files_rx),
+    };
+
+    // `links` is moved into `connect` (consumed by `open_stream`).
     let backend = match tokio::time::timeout(
         Duration::from_secs(15),
-        connect(&app.backend, &connection.protocol, params, size, media_tx),
+        connect(&app.backend, &connection.protocol, params, size, links),
     )
     .await
     {
@@ -231,6 +240,10 @@ pub async fn upgrade(
             ));
         }
     };
+    // 必須在連線 id 送給瀏覽器之前登記；任何結束路徑丟棄它即移除。
+    let registration = app
+        .files
+        .register(&backend.2, files_tx, cancel.clone(), expires);
     Ok(ws
         .protocols(["guacamole"])
         .read_buffer_size(8192)
@@ -269,9 +282,12 @@ pub async fn upgrade(
                 backend,
                 DiagLog::new(&connection.id),
                 size.wants_sysinfo(),
-                expires,
-                cancel,
-                app.shutdown.clone(),
+                Lifetime {
+                    expires,
+                    cancel,
+                    shutdown: app.shutdown.clone(),
+                },
+                registration,
             )
             .await;
             // Phase 3 Stage 0d: tear the media path down when the tunnel ends
@@ -427,9 +443,9 @@ async fn connect(
     protocol: &str,
     mut params: BTreeMap<String, String>,
     size: Size,
-    media: Option<tokio::sync::mpsc::Sender<bytes::Bytes>>,
+    links: SessionLinks,
 ) -> Result<Backend, String> {
-    let stream = open_stream(link, media).await?;
+    let stream = open_stream(link, links).await?;
     let (read, mut write) = tokio::io::split(stream);
     let mut reader = InstructionReader::new(read);
     write
@@ -525,15 +541,29 @@ async fn send_binary(socket: &mut WebSocket, payload: Vec<u8>) -> Result<(), Str
     .map_err(|e| e.to_string())
 }
 
+/// 除了兩端之外，讓 tunnel 結束的條件。
+struct Lifetime {
+    /// 開啟 tunnel 的登入到期時間。
+    expires: std::time::Instant,
+    /// 該登入登出。
+    cancel: tokio_util::sync::CancellationToken,
+    /// 服務關機。
+    shutdown: tokio_util::sync::CancellationToken,
+}
+
 async fn bridge(
     mut socket: WebSocket,
     (mut reader, mut writer, id): Backend,
     mut diag: DiagLog,
     sysinfo: bool,
-    expires: std::time::Instant,
-    cancel: tokio_util::sync::CancellationToken,
-    shutdown: tokio_util::sync::CancellationToken,
+    lifetime: Lifetime,
+    files: files::Registration,
 ) -> Result<(), String> {
+    let Lifetime {
+        expires,
+        cancel,
+        shutdown,
+    } = lifetime;
     send(&mut socket, Instruction::new("", [id])).await?;
     let mut parser = Parser::new();
     let mut peer_closed = false;
@@ -588,6 +618,8 @@ async fn bridge(
             }
         }
     }
+    // 關閉交握可能要等一下；檔案傳輸立即中止。
+    drop(files);
     let _ = writer.shutdown().await;
     if !peer_closed
         && socket

@@ -40,6 +40,8 @@ rand = "=0.9.5"
 async-trait = "=0.1.92"
 
 [dev-dependencies]
+# 檔案傳輸的逾時案例用暫停時鐘驗證。
+tokio = { workspace = true, features = ["test-util", "process"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = "0.29"
@@ -49,3 +51,5 @@ tokio-tungstenite = "0.29"
 proto-media = { path = "../proto-media" }
 openh264 = "=0.9.10"
 
+# 瀏覽器端對端測試的行程內 SSH 伺服器（browser_files.rs）。
+russh = { version = "0.65", default-features = false, features = ["ring", "flate2", "rsa"] }

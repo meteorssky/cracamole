@@ -2,8 +2,8 @@ use crate::backlog::Backlog;
 use crate::clipboard::Clipboards;
 use crate::reader::SessionInput;
 use crate::{
-    ClientCaps, Handshake, InstructionReader, ProtocolPlugin, SessionError, LAG_GIVE_UP,
-    SYNC_INFLIGHT_LIMIT,
+    ClientCaps, FileRequest, Handshake, InstructionReader, ProtocolPlugin, SessionError,
+    SessionLinks, LAG_GIVE_UP, SYNC_INFLIGHT_LIMIT,
 };
 use base64::Engine;
 use bytes::Bytes;
@@ -383,6 +383,46 @@ impl SessionTx {
 pub struct SessionCtx {
     pub tx: SessionTx,
     pub events: mpsc::Receiver<InputEvent>,
+    files: Option<mpsc::Receiver<FileRequest>>,
+}
+
+impl SessionCtx {
+    /// The front end's file requests. `None` when the session has no file channel (TCP
+    /// daemon, or a plugin whose [`ProtocolPlugin::handles_files`] is `false`) and on every
+    /// call after the first. See [`FileRequest`] for the channel semantics.
+    pub fn take_files(&mut self) -> Option<mpsc::Receiver<FileRequest>> {
+        self.files.take()
+    }
+}
+
+/// Hand the front end's requests to the plugin through a channel the session controls: the
+/// front end's channel closes as soon as the session is cancelled or the plugin drops its
+/// receiver, even if the plugin moved that receiver into a task that is still running.
+async fn forward_files(
+    mut from: mpsc::Receiver<FileRequest>,
+    to: mpsc::Sender<FileRequest>,
+    cancel: CancellationToken,
+) {
+    loop {
+        // Reserve room first so that waiting requests stay in the front end's bounded queue.
+        let permit = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            permit = to.reserve() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return,
+            },
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            _ = to.closed() => return,
+            request = from.recv() => match request {
+                Some(request) => permit.send(request),
+                None => return,
+            },
+        }
+    }
 }
 
 fn ack(stream: &str, status: Status) -> Instruction {
@@ -559,14 +599,17 @@ fn client_message(e: &SessionError) -> String {
 
 /// Drive one connection after a successful handshake until either side ends it.
 ///
-/// `media` is the optional daemon→front-end H.264 channel (Phase 3 Stage 0c):
-/// when present it is stored on [`SessionTx`] for plugins to deliver encoded
-/// access units via [`SessionTx::send_media`]; `None` keeps the classic
-/// display-only path.
+/// `links` carries the optional in-process channels ([`SessionLinks`]); a bare
+/// `Option<mpsc::Sender<Bytes>>` is accepted as "media only". The H.264 media
+/// sender (Phase 3 Stage 0c) is stored on [`SessionTx`] for plugins to deliver
+/// encoded access units via [`SessionTx::send_media`]; `None` keeps the classic
+/// display-only path. File requests reach plugins through
+/// [`SessionCtx::take_files`].
 ///
 /// Guarantees:
 /// * a plugin panic is contained and reported as an `error` to this client only;
 /// * client disconnect cancels the plugin, which is aborted after `shutdown_grace`;
+/// * the file request channel is closed by the time this returns;
 /// * clean end sends `disconnect`; failure sends `error` then `disconnect`.
 pub async fn run_session<R, W>(
     reader: InstructionReader<R>,
@@ -574,13 +617,25 @@ pub async fn run_session<R, W>(
     hs: Handshake,
     plugin: Arc<dyn ProtocolPlugin>,
     cfg: SessionConfig,
-    media: Option<mpsc::Sender<Bytes>>,
+    links: impl Into<SessionLinks>,
 ) -> Result<(), SessionError>
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let SessionLinks { media, files } = links.into();
     let cancel = CancellationToken::new();
+    // Also cancel when this future is dropped, so nothing keeps serving a vanished session.
+    let _cancel_on_drop = cancel.clone().drop_guard();
+    // A receiver the plugin will not serve is dropped here, closing the channel.
+    let (files, forwarder) = match files.filter(|_| plugin.handles_files()) {
+        Some(from) => {
+            let (to, plugin_rx) = mpsc::channel(1);
+            let task = tokio::spawn(forward_files(from, to, cancel.clone()));
+            (Some(plugin_rx), Some(task))
+        }
+        None => (None, None),
+    };
     let (out_tx, mut out_rx) = mpsc::channel::<SessionOut>(cfg.out_queue.max(1));
     let (ev_tx, ev_rx) = mpsc::channel::<InputEvent>(256);
     let sync = Arc::new(SyncState {
@@ -598,7 +653,11 @@ where
         media,
         sysinfo: sysinfo_rx,
     };
-    let ctx = SessionCtx { tx, events: ev_rx };
+    let ctx = SessionCtx {
+        tx,
+        events: ev_rx,
+        files,
+    };
 
     let mut writer_h = tokio::spawn(async move {
         let mut buf = Vec::new();
@@ -718,6 +777,9 @@ where
     }
 
     cancel.cancel();
+    if let Some(forwarder) = forwarder {
+        let _ = forwarder.await;
+    }
     reader_h.abort();
     drop(out_tx);
     if tokio::time::timeout(cfg.shutdown_grace, &mut writer_h)

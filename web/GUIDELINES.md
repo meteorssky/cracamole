@@ -25,13 +25,13 @@ web/
     tokens.css          # 唯一的設計 token 來源（顏色／間距／字級／圓角／陰影／動效）
     base.css            # reset、排版、焦點、減少動態、forced-colors
     layout.css          # 版面（登入、頂欄、連線庫抽屜、舞台、狀態列）
-    components/*.css    # 每個元件一檔：button、form、badge、card、dialog、overlay、toast、keybar、banner、health、sysinfo
+    components/*.css    # 每個元件一檔：button、form、badge、card、dialog、overlay、toast、keybar、banner、health、sysinfo、files
   js/
     main.js             # 進入點：只做組裝與啟動
     api.js              # 唯一的 fetch 封裝（錯誤正規化 {status,message,field}、逾時、401 統一處理）
     state.js            # 單一事件化狀態
-    session/            # guac.js（工作階段組裝）、tunnel.js（二元幀 Tunnel）、text.js（剪貼簿）、reasons.js（結束原因→可行動訊息）、stats.js（連線數據）、health.js（連線健康判定）、decode.js（影像解碼／繪製失敗的放行與診斷）、suspend.js（分頁凍結／睡眠判定）、keys.js（輔助鍵）、sysinfo.js（主機資訊指令的驗證與開關）；此目錄是唯一接觸 Guacamole 的地方
-    views/              # login、drawer、library、editor、stage、sysinfo（主機資訊面板）、sysinfo-format（其數值格式）
+    session/            # guac.js（工作階段組裝）、tunnel.js（二元幀 Tunnel）、text.js（剪貼簿）、reasons.js（結束原因→可行動訊息）、stats.js（連線數據）、health.js（連線健康判定）、decode.js（影像解碼／繪製失敗的放行與診斷）、suspend.js（分頁凍結／睡眠判定）、keys.js（輔助鍵）、sysinfo.js（主機資訊指令的驗證與開關）、files.js（檔案清單與錯誤訊息的純函式）、upload.js（分段上傳與佇列；上傳需要進度，是 `api.js` 之外唯一允許使用 XHR 的地方）；此目錄是唯一接觸 Guacamole 的地方
+    views/              # login、drawer、library、editor、stage、sysinfo（主機資訊面板）、sysinfo-format（其數值格式）、files（檔案面板）
     ui/                 # dialog.js（唯一的對話框／確認機制）、toast.js
     util/               # dom.js、protocols.js、theme.js
   vendor/               # 第三方（唯讀）

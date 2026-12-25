@@ -92,7 +92,12 @@ fn ssh_p_06_unsupported_features_warn() {
         None,
     )
     .unwrap();
-    assert_eq!(s.warnings.len(), 2);
+    assert_eq!(
+        s.warnings.len(),
+        1,
+        "enable-sftp is supported: {:?}",
+        s.warnings
+    );
 }
 
 #[test]

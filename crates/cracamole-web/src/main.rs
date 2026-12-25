@@ -37,6 +37,11 @@ async fn run() -> Result<(), String> {
     // parsed once per process; a half-configured TURN fails the startup with
     // the exact variables to fix.
     let webrtc = cracamole_web::WebRtcConfig::from_env()?;
+    let max_file_bytes = match std::env::var_os("CRACAMOLE_MAX_FILE_BYTES") {
+        // 非 UTF-8 的值同樣視為無效。
+        Some(value) => cracamole_web::parse_max_file_bytes(Some(&value.to_string_lossy()))?,
+        None => cracamole_web::DEFAULT_MAX_FILE_BYTES,
+    };
     let shutdown = CancellationToken::new();
     // The daemon lives in this process and is reached over in-memory pipes: it has no
     // authentication, so it must not be reachable through any socket.
@@ -57,6 +62,7 @@ async fn run() -> Result<(), String> {
         // tunnel and the signaling endpoint.
         media_registry: Arc::new(cracamole_web::media::MediaRegistry::default()),
         webrtc,
+        max_file_bytes,
     })
     .await?;
     let listener = TcpListener::bind(address)

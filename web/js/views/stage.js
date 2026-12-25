@@ -13,6 +13,7 @@ import { confirmAction } from '../ui/dialog.js';
 import { initHealth, showHealth } from './health.js';
 import { hideStats, initStats, refreshStats } from './stats.js';
 import { initSysinfo, refreshSysinfo } from './sysinfo.js';
+import { initFiles, refreshFiles } from './files.js';
 import {
   autoCollapseChrome, isChromeCollapsed, noteChromeExpanded, setChromeCollapsed, setDrawerOpen, setDrawerOverlay, setToolbarState,
 } from './drawer.js';
@@ -53,6 +54,7 @@ function setControls(connected) {
   else refreshStats();
   if (!connected) hideClipboard();
   refreshSysinfo();
+  refreshFiles();
 }
 
 // Selecting the old text lets a following Ctrl+V replace it.
@@ -593,6 +595,7 @@ export function initStage(callbacks) {
   initStats(() => current);
   initHealth(() => reconnect());
   initSysinfo(() => current);
+  initFiles(() => current);
   $('toggle-keybar').addEventListener('click', () => setKeybarVisible($('keybar').hidden));
   $('send-cad').addEventListener('click', () => current?.session?.sendCombo(CTRL_ALT_DEL));
   $('toggle-clipboard').addEventListener('click', () => {

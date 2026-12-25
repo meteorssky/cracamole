@@ -151,6 +151,8 @@ CRACAMOLE_TRUSTED_PROXIES=127.0.0.1,::1
 
 代理須：保留 `Host` 與 `Origin`、支援 WebSocket 升級、將 `X-Real-IP` 覆寫為直連客戶端 IP。未設定 `CRACAMOLE_TRUSTED_PROXIES` 時，所有使用者會共用同一個登入限流額度。
 
+啟用 SSH 檔案傳輸時另請確認（詳見「[SSH 檔案傳輸](#ssh-檔案傳輸sftp)」）：上傳是分段的 `POST`，每塊 1 MiB（nginx 預設的 `client_max_body_size 1m` 剛好容得下）；下載是單一串流回應，大小可達單檔上限，代理不可緩衝整個回應或限制下載大小與時間。
+
 ```nginx
 location / {
     proxy_pass http://127.0.0.1:8080;
@@ -181,6 +183,7 @@ location / {
 | `CRACAMOLE_TURN_URL` | 否 | 空 | TURN 中繼 URL，逗號分隔多個（例如 `turn:turn.example.com:3478?transport=udp`、`turns:turn.example.com:5349`）；每項必須以 `turn:`／`turns:` 開頭。設定後須一併提供帳號與密碼，否則啟動失敗 |
 | `CRACAMOLE_TURN_USER` | 否 | 空 | TURN 帳號（設定 `CRACAMOLE_TURN_URL` 時必填） |
 | `CRACAMOLE_TURN_CRED` | 否 | 空 | TURN 密碼（設定 `CRACAMOLE_TURN_URL` 時必填；只進 webrtc-rs ICE 設定，不寫入日誌、URL 或 Git） |
+| `CRACAMOLE_MAX_FILE_BYTES` | 否 | `2147483648`（2 GiB） | SSH 檔案傳輸的單檔上限（bytes，上傳與下載皆適用）。空字串視為未設定；0、負數或帶單位字尾時服務拒絕啟動 |
 | `LOG_LEVEL` | 否 | `info` | `error`／`warn`／`info`／`debug`／`trace` |
 
 WebRTC 媒體路徑（RDP／VNC 的 H.264）預設停用，設 `CRACAMOLE_WEBRTC=1` 啟用；啟用後 ICE host candidate 是伺服器位址；經只轉送 TCP/HTTPS 的 reverse proxy（NPM）從網際網路連線時，瀏覽器到不了該 candidate，需要 `CRACAMOLE_TURN_*` 設定的 TURN 中繼才能穿透。另一項限制：頁面須為 secure context——Chrome 對純 `http://`（非 localhost）頁面會把 host candidate 混淆成 mDNS `*.local` 名稱，webrtc-rs 無法解析 `.local`，ICE 會飢餓并燒完 8 秒預算後回退古典路徑；WebRTC 要生效，UI 須以 HTTPS（或 localhost）提供，過渡期可用瀏覽器旗標 `--disable-features=WebRtcHideLocalIpsWithMdns`（LAN 實測：旗標下立即出畫面）。內附的 `coturn` 服務預設不啟動；要使用時在 `.env` 設定 `COMPOSE_PROFILES=turn` 與上述 `CRACAMOLE_TURN_*`，帳密未設定時它會拒絕啟動。TURN 帳密有值而 URL 為空時只會記警告（TURN 停用）；URL 有值而帳密不全、或 URL 缺少 `turn:`／`turns:` scheme 時啟動失敗並指出變數名稱。
@@ -228,6 +231,38 @@ WebRTC 媒體路徑（RDP／VNC 的 H.264）預設停用，設 `CRACAMOLE_WEBRTC
 - **稽核紀錄**：遠端的 SSH 紀錄、auditd 與指令稽核會看到額外的 exec 通道與週期性執行的指令；`df` 卡住時或重新開啟面板時會再出現一次 exec。
 - 採集內容不寫入本系統日誌，但遠端資料不可信：主機可以回報任意數值。
 
+## SSH 檔案傳輸（SFTP）
+
+SSH 連線可在瀏覽器上傳與下載檔案，**預設關閉**。走同一條已驗證的 SSH 連線另開 SFTP 通道，遠端須提供 `sftp` 子系統。檔案內容以 HTTP 傳送，不經 Guacamole 指令通道。Windows 桌面版與 Telnet／RDP／VNC 沒有此功能。
+
+在連線編輯的「SSH 檔案傳輸」設定下列參數（名稱沿用 C 版 guacd），連線後從「更多」選單的「檔案」開啟面板。可瀏覽目錄、下載檔案、以選擇或拖放方式上傳（不支援資料夾）。
+
+| 參數 | 預設 | 說明 |
+|---|---|---|
+| `enable-sftp` | 關 | 啟用檔案傳輸；未啟用的連線沒有入口，API 回 503 |
+| `sftp-root-directory` | 帳號的起始目錄 | **只是面板開啟時的起始目錄**，不是隔離範圍；須為遠端絕對路徑 |
+| `sftp-disable-upload` | 關 | 禁止上傳；`read-only=true` 的連線同樣禁止上傳 |
+| `sftp-disable-download` | 關 | 禁止下載 |
+
+**權限以 SSH 帳號為準。** 能讀寫哪些檔案完全由遠端帳號決定；需要限制範圍時請在 SSH 伺服器端設定（專用帳號、`ChrootDirectory` 等）。開放前請確認符合企業政策：瀏覽器檔案傳輸可能繞過既有的檔案交換管控；若組織以 WAF、DLP 或代理伺服器檢查進出檔案，請確認本服務的路徑在其涵蓋範圍內，不要為了讓傳輸通過而自行停用檢查。
+
+傳輸方式：
+
+- 上傳分段進行，每塊 1 MiB，全部使用 `POST`。代理回 413 或非本服務格式的 403 時自動減半重送（最小 64 KiB），仍被擋就停止並提示。網路中斷、502、504 時查詢伺服器已收到的位置後續傳，每塊最多重試 3 次。上傳閒置 60 秒即中止並清除。
+- 上傳先寫入目標目錄的 `.cracamole-*.part`，完成後才改名為目標檔名。同名檔案會先詢問是否覆寫；同名資料夾無法覆寫。
+- 下載以一次性 ticket（60 秒有效，仍須登入）開啟單一串流，由瀏覽器直接存檔；中途失敗時瀏覽器顯示下載失敗。
+
+限制：
+
+- 每個工作階段同時 4 個傳輸（上傳＋下載）；面板一次最多同時上傳 2 個，其餘排隊。全系統另限 16 個未完成的上傳。
+- 目錄清單最多 10,000 筆（名稱總長另限 4 MiB），超過時標示已截斷。
+- **切換工作階段會取消尚未完成的上傳**：切到另一條連線、返回連線庫、中斷、重新連線（含分頁暫停後的自動重連）、重新整理頁面、登出或登入到期都算，面板與提示會說明。瀏覽器正在進行的下載在切換後仍繼續（連線保持時），但中斷該工作階段、登出或服務關機會使下載失敗。
+- 覆寫保留原檔的權限位元，但**不保留擁有者、群組、ACL 與延伸屬性**（實際上是以新檔取代）。目標是符號連結時取代其指向的檔案。
+- 遠端不支援 `posix-rename@openssh.com` 時，覆寫會先把原檔改名再放上新檔，期間目標短暫不存在；途中失敗可能留下 `.cracamole-*.bak`。
+- SSH 連線中斷或服務行程被強制結束時，遠端可能殘留 `.cracamole-*.part`（或 `.bak`），需自行刪除。
+- 非 UTF-8 檔名會顯示但無法操作。
+- 目前沒有更名、刪除與新增資料夾；RDP／VNC 檔案交換尚未支援。
+
 ## 安全邊界
 
 1. **驗證與 Session**：密碼由環境變數提供、無預設值、至少 12 字元；Argon2id 雜湊（併發受限）；登入依 IP 限流（60 秒 10 次，超限 `429`）；Cookie 為 `HttpOnly; SameSite=Strict`、8 小時、存於記憶體；狀態變更 API 與 WebSocket 升級強制同源檢查；登出、到期或收到 `SIGTERM`／`SIGINT` 時立即中止該 Session 的所有 tunnel 與探測。
@@ -244,6 +279,10 @@ WebRTC 媒體路徑（RDP／VNC 的 H.264）預設停用，設 `CRACAMOLE_WEBRTC
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+
+# SFTP 端對端（chromium → cracamole-web → SSH fixture → OpenSSH sftp-server，無須 Docker；
+# 需 tests/e2e 已 npm ci 並安裝 chromium，預設忽略）。gib_ 案例另實傳 1 GiB，需約 4 GiB 暫存空間
+cargo test -p cracamole-web --test browser_files --locked -- --ignored --nocapture
 
 # 前端（對比度、語法、斷線原因分類、連線庫篩選，無須 Docker）
 node --test tests/e2e/contrast.test.js tests/e2e/syntax.test.js tests/e2e/reasons.test.js tests/e2e/library-logic.test.js
@@ -264,7 +303,8 @@ docker compose -p cracamole-e2e -f docker/compose.e2e.yml down -v
 
 | 類別 | 已實作 | 尚未納入 |
 |---|---|---|
-| 協定 | SSH、Telnet、RDP（NLA/TLS、動態縮放）、VNC（ARD、Tight/ZRLE/Hextile/CopyRect/Raw） | VNC 遠端游標／客戶端縮放、Kubernetes、Serial、SFTP、RDP 音訊／磁碟機／RemoteApp |
+| 協定 | SSH、Telnet、RDP（NLA/TLS、動態縮放）、VNC（ARD、Tight/ZRLE/Hextile/CopyRect/Raw） | VNC 遠端游標／客戶端縮放、Kubernetes、Serial、RDP 音訊／磁碟機／RemoteApp |
+| 檔案 | SSH（SFTP）瀏覽、上傳、下載 | RDP／VNC 檔案交換、更名、刪除、新增資料夾 |
 | 管理 | 單一管理員、限流、同源檢查、受信任代理 | 多使用者、RBAC、OIDC／LDAP、靜態加密 |
 | 介面 | 亮暗主題、最大化畫面、覆蓋式連線庫、群組與常駐狀態、行動端輔助鍵、多連線並存（切換主機或返回連線庫時保持最多 3／5／8 條，預設 3 條，可改為切換即中斷） | 分頁列式切換、錄影回放、共享連線 |
 

@@ -38,6 +38,7 @@ guac-display = { path = "../guac-display" }
 guac-terminal = { path = "../guac-terminal" }
 tokio = { workspace = true, features = ["process"] }
 rand = "0.10"
+sha1 = "0.11"
 russh = { version = "0.65", default-features = false, features = ["ring", "flate2", "rsa"] }
 
 [target."cfg(windows)".dependencies]

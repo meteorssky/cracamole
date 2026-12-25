@@ -16,6 +16,11 @@ export function setUnauthorizedHandler(handler) {
   onUnauthorized = handler;
 }
 
+// For requests made outside api() (uploads need XMLHttpRequest for progress).
+export function notifyUnauthorized(error) {
+  onUnauthorized(error);
+}
+
 export async function api(path, { method = 'GET', body } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);

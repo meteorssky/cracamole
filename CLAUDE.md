@@ -30,6 +30,8 @@ cargo bench -p guac-terminal --bench mvp --locked
 
 SSH 主機系統資訊（僅 Linux、預設關閉）：連線參數 `enable-system-info=true`、握手能力 `sysinfo` 與瀏覽器面板開啟三者同時成立才另開 exec 通道（`crates/proto-ssh` 的 `collector.rs` 管理通道、`sysinfo.rs` 解析）。遠端腳本須維持單行、不含單引號／反斜線／`!`。未協商能力時不得送出 `sysinfo` 指令。限制見 README。
 
+SSH 檔案交換（SFTP，預設關閉）：連線參數 `enable-sftp`、`sftp-root-directory`（只是起始目錄，非隔離）、`sftp-disable-upload`、`sftp-disable-download`，`read-only` 亦禁止上傳；單檔上限 `CRACAMOLE_MAX_FILE_BYTES`（預設 2 GiB）。檔案內容走 HTTP（`/api/sessions/{sid}/files/*`），經行程內 `FileRequest` channel（`crates/guac-session/src/files.rs`）交給 `proto-ssh/src/sftp/`。切換或重新連線工作階段會取消上傳。限制見 README；端對端測試為 `crates/cracamole-web/tests/browser_files.rs`。
+
 終端機編碼：SSH／Telnet 預設 UTF-8，`character-encoding` 可明確選擇 Big5、GBK、GB18030 與日韓等舊編碼；僅轉換遠端終端機文字。SSH 驗證與 Web／Guacamole 仍用 Unicode，RDP 剪貼簿維持 Unicode；不得正規化密碼。跨封包解碼、不可表示輸入的整批拒絕及真實瀏覽器字形比較見 README 與 `scripts/text_dev.sh`。C oracle 須明確傳入 `--allow-terminal-encoding-extension`，不能把前綴不符當作相容。
 
 ## C 版參考原始碼
@@ -51,7 +53,7 @@ SSH 主機系統資訊（僅 Linux、預設關閉）：連線參數 `enable-syst
 
 ## 架構要點(跨文件才看得出來)
 
-- **MVP 範圍**：單一管理員登入、連線 CRUD、本機 JSON 保存及瀏覽器 SSH／Telnet。Rust 服務直接提供頁面與 WebSocket，不需要 Java、Tomcat、PostgreSQL 或 Node.js runtime。RDP 為使用者後續明確要求加入（`crates/proto-rdp`，以 IronRDP 為引擎；已支援畫面、鍵盤、滑鼠、文字剪貼簿與動態縮放，音訊、磁碟機／檔案重新導向與 RemoteApp 尚未完成；`scripts/rdp_dev.sh` 為遠端 xrdp＋本機編譯的快速測試迴圈）；VNC 為使用者後續明確要求加入（`crates/proto-vnc`，自製 RFB 客戶端，無第三方 VNC crate；以連線 macOS 螢幕共享為優先：ARD 驗證類型 30、VNC 密碼類型 2；編碼 Raw／CopyRect／Hextile／ZRLE／Tight（Fill／Basic 含 Palette／Gradient／JPEG；依 Tight 規格 §1.7.6.7 clean-room 實作，mock 伺服器完整管線單元測試，實機互通尚未驗證；JPEG quality level 偽編碼 §1.7.7.1 未實作，合規伺服器不會對未廣告 quality 的客戶端送 Tight-JPEG，屬跟進項）；`scripts/vnc_dev.sh` 於遠端 Docker 主機跑 TigerVNC 容器互通測試，`scripts/vnc_vectors.py` 為 ARD／DES 的獨立已知答案向量；尚未在真實 macOS 上驗證，Cursor 偽編碼／客戶端發起的縮放不支援）；K8s、Serial、錄影、共享連線、SFTP、多使用者及內建 TLS 不在第一版。
+- **MVP 範圍**：單一管理員登入、連線 CRUD、本機 JSON 保存及瀏覽器 SSH／Telnet。Rust 服務直接提供頁面與 WebSocket，不需要 Java、Tomcat、PostgreSQL 或 Node.js runtime。RDP 為使用者後續明確要求加入（`crates/proto-rdp`，以 IronRDP 為引擎；已支援畫面、鍵盤、滑鼠、文字剪貼簿與動態縮放，音訊、磁碟機／檔案重新導向與 RemoteApp 尚未完成；`scripts/rdp_dev.sh` 為遠端 xrdp＋本機編譯的快速測試迴圈）；VNC 為使用者後續明確要求加入（`crates/proto-vnc`，自製 RFB 客戶端，無第三方 VNC crate；以連線 macOS 螢幕共享為優先：ARD 驗證類型 30、VNC 密碼類型 2；編碼 Raw／CopyRect／Hextile／ZRLE／Tight（Fill／Basic 含 Palette／Gradient／JPEG；依 Tight 規格 §1.7.6.7 clean-room 實作，mock 伺服器完整管線單元測試，實機互通尚未驗證；JPEG quality level 偽編碼 §1.7.7.1 未實作，合規伺服器不會對未廣告 quality 的客戶端送 Tight-JPEG，屬跟進項）；`scripts/vnc_dev.sh` 於遠端 Docker 主機跑 TigerVNC 容器互通測試，`scripts/vnc_vectors.py` 為 ARD／DES 的獨立已知答案向量；尚未在真實 macOS 上驗證，Cursor 偽編碼／客戶端發起的縮放不支援）；SSH 檔案交換（SFTP：瀏覽、上傳、下載）為使用者後續明確要求加入；K8s、Serial、錄影、共享連線、RDP／VNC 檔案交換、遠端更名／刪除／新增資料夾、多使用者及內建 TLS 不在第一版。
 - **Web 安全與保存**：Argon2id 驗證、HttpOnly/SameSite session、同源檢查、登入限流；登出與到期會關閉該 session 的 tunnel。管理員密碼由環境變數提供，至少 12 字元。連線機密保存在私有 volume 的 0600 JSON，尚未加密，API 只回傳是否已設定；不可將這些值放進日誌、URL 或 Git。
 - **Greenfield**,只保證 Guacamole 線路協定(1.5.0)與連線參數名稱相容;不做 C/Rust 混編、不做 C ABI、不支援動態 `.so` 外掛(協定以 Cargo feature 靜態編入)。
 - **協定描述自己**：`ProtocolPlugin::info()` 提供顯示名稱、預設連接埠與可核對的伺服器身分（`IdentityKind`：host-key／certificate），`arg_names()` 即該協定接受的參數。Web 經 `GET /api/protocols` 取得，前端的協定選單、預設埠、參數過濾與信任流程都由它驅動；新增協定不需修改 web 層的協定名單。仍屬協定專屬的只有各協定的表單群組（`web/index.html` 的 `data-protocols`）、`option-sections.js` 的進階設定、RDP 的 NLA 說明與 Ctrl+Alt+Del 鈕，以及 `store.rs` 的 RDP `ignore-cert` 規則。

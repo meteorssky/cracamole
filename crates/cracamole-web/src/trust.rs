@@ -242,6 +242,7 @@ mod tests {
             probes: Arc::new(tokio::sync::Semaphore::new(4)),
             imports: Arc::new(tokio::sync::Semaphore::new(crate::MAX_CONCURRENT_IMPORTS)),
             trusted_proxies: Vec::new(),
+            files: crate::files::Files::new(crate::DEFAULT_MAX_FILE_BYTES),
             shutdown: CancellationToken::new(),
             media: Arc::new(crate::media::MediaRegistry::default()),
             webrtc: crate::WebRtcConfig {
