@@ -10,14 +10,14 @@ test.beforeAll(async ({ request }) => ready(request));
 async function openSimulated(page, name, protocol = 'ssh') {
   const link = { sync: true, echo: true, opened: 0 };
   const timers = [];
-  const sockets = [];
+  const painters = [];
+  link.paint = colour => painters.forEach(paint => paint(colour));
   // Fill the simulated screen with one colour.
   const fill = (socket, [red, green, blue]) => {
     const part = value => `${String(value).length}.${value}`;
     socket.send('4.rect,1.0,1.0,1.0,3.640,3.480;' +
       `5.cfill,2.14,1.0,${part(red)},${part(green)},${part(blue)},3.255;`);
   };
-  link.paint = colour => sockets.forEach(socket => fill(socket, colour));
   await page.routeWebSocket(/\/tunnel\?/, socket => {
     link.opened += 1;
     const query = new URL(socket.url()).searchParams;
@@ -34,10 +34,11 @@ async function openSimulated(page, name, protocol = 'ssh') {
     });
     socket.send('0.,4.mock;');
     socket.send('4.size,1.0,3.640,3.480;');
-    sockets.push(socket);
     fill(socket, [255, 0, 0]);
     sync();
     timers.push(setInterval(() => link.sync && sync(), 1000));
+    // A frame shows only at its sync, which the real server sends right after it.
+    painters.push(colour => { fill(socket, colour); sync(); });
   });
   await login(page);
   const response = await page.request.post('api/connections', {

@@ -3,6 +3,7 @@
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 
 const WEB = path.resolve(__dirname, '../../web');
@@ -43,10 +44,10 @@ const instruction = (...elements) => elements.map(value => [...value].length + '
  * `hooks.chunk({ upload, offset, body, route })` may answer a chunk itself (return true);
  * `hooks.list(sid, path)` may delay or replace a listing.
  */
-async function serve(page, hooks = {}) {
+async function serve(page, hooks = {}, origin = ORIGIN) {
   const server = { calls: [], uploads: new Map(), existing: new Set(), lists: [], tunnels: [] };
   const sid = id => '$sid-' + id;
-  await page.route(ORIGIN + '/**', async route => {
+  await page.route(origin + '/**', async route => {
     const request = route.request();
     const url = new URL(request.url());
     const fixed = {
@@ -98,13 +99,7 @@ async function serve(page, hooks = {}) {
       upload.received = offset + data.length;
       return route.fulfill({ json: { received: upload.received } });
     }
-    if (url.pathname.startsWith('/api/downloads/')) {
-      server.calls.push(['download', url.pathname]);
-      return route.fulfill({
-        body: 'hello', headers: { 'content-type': 'application/octet-stream',
-          'content-disposition': 'attachment; filename="zeta.txt"' },
-      });
-    }
+    if (url.pathname.startsWith('/api/downloads/')) return route.continue();
     const file = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/assets\//, '');
     const full = path.join(WEB, file);
     if (!full.startsWith(WEB) || !fs.existsSync(full)) return route.fulfill({ status: 404, body: '' });
@@ -129,7 +124,7 @@ async function serve(page, hooks = {}) {
     socket.send(instruction('size', '0', '640', '480'));
     socket.send(instruction('sync', '1'));
   });
-  await page.goto(ORIGIN + '/');
+  await page.goto(origin + '/');
   await expect(page.locator('#workspace')).toBeVisible();
   return server;
 }
@@ -306,13 +301,28 @@ test('a lost reply is resumed through status; repeated failures stop', async ({ 
 });
 
 test('download takes a ticket and lets the browser save the file', async ({ page }) => {
-  const server = await serve(page);
-  await openPanel(page);
-  const download = page.waitForEvent('download');
-  await panel(page).getByRole('button', { name: '下載 zeta.txt' }).click();
-  expect((await download).url()).toBe(ORIGIN + '/api/downloads/tk-1');
-  expect(actions(server, 'ticket')).toEqual([['ticket', '/home/tester/zeta.txt']]);
-  await expect(page.locator('#terminal-status')).toHaveText('已連線');
+  // WebKit sends downloads past page.route, so this one needs a server that really answers.
+  const host = http.createServer((request, response) => {
+    response.writeHead(200, {
+      'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="zeta.txt"',
+    });
+    response.end('hello');
+  });
+  await new Promise(resolve => host.listen(0, '127.0.0.1', resolve));
+  try {
+    const origin = 'http://127.0.0.1:' + host.address().port;
+    const server = await serve(page, {}, origin);
+    await openPanel(page);
+    const started = page.waitForEvent('download');
+    await panel(page).getByRole('button', { name: '下載 zeta.txt' }).click();
+    const download = await started;
+    expect(download.url()).toBe(origin + '/api/downloads/tk-1');
+    expect(fs.readFileSync(await download.path(), 'utf8')).toBe('hello');
+    expect(actions(server, 'ticket')).toEqual([['ticket', '/home/tester/zeta.txt']]);
+    await expect(page.locator('#terminal-status')).toHaveText('已連線');
+  } finally {
+    host.close();
+  }
 });
 
 // Chunks named in `hold` are not answered until release(name).
