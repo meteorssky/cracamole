@@ -1,5 +1,6 @@
 //! Accept loop, `select` routing and per-connection session lifecycle.
 
+use crate::logging::short_id;
 use guac_protocol::Instruction;
 use guac_session::{
     handshake, new_connection_id, run_session, InstructionReader, ProtocolPlugin, SessionConfig,
@@ -13,6 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 /// Protocol plugins by name. Built-ins are enabled by cargo features.
 #[derive(Default)]
@@ -172,9 +174,14 @@ where
                 }
             }
             received = incoming.recv() => {
-                let Some((stream, peer, links)) = received else { break };
+                let Some((stream, peer, mut links)) = received else { break };
+                // A front end in this process names the session with its own span.
+                let span = links
+                    .span
+                    .take()
+                    .unwrap_or_else(|| tracing::error_span!("session", sid = tracing::field::Empty));
                 let Ok(permit) = limit.clone().try_acquire_owned() else {
-                    tracing::warn!("connection limit reached; rejecting {peer}");
+                    span.in_scope(|| tracing::warn!("connection limit reached; rejecting {peer}"));
                     drop(stream);
                     continue;
                 };
@@ -183,7 +190,7 @@ where
                 tasks.spawn(async move {
                     let _permit = permit;
                     handle_connection(stream, registry, cfg, links).await;
-                });
+                }.instrument(span));
             }
         }
     }
@@ -233,7 +240,8 @@ async fn handle_connection<S>(
 
         // Joining an existing connection (identifiers starting with '$') is not supported yet.
         if identifier.starts_with('$') {
-            tracing::info!("Connection \"{identifier}\" does not exist");
+            let identifier = short_id(identifier);
+            tracing::info!("Connection \"${identifier}\" does not exist");
             send_error(&mut w, "No such connection.", Status::ResourceNotFound).await;
             return Ok(None);
         }
@@ -246,6 +254,8 @@ async fn handle_connection<S>(
         tracing::info!("Creating new client for protocol \"{identifier}\"");
 
         let id = new_connection_id();
+        // Recorded before "ready" leaves, so the front end logs it from then on.
+        tracing::Span::current().record("sid", short_id(&id));
         match handshake(
             &mut reader,
             &mut w,
@@ -274,12 +284,14 @@ async fn handle_connection<S>(
         Ok(Ok(Some(v))) => v,
     };
 
-    tracing::info!("Connection ID is \"{id}\"");
+    // Only a code that tells sessions apart is logged, not the whole id.
+    let short = short_id(&id);
+    tracing::info!("Connection ID is \"${short}\"");
     let result = run_session(reader, w, hs, plugin, cfg.session.clone(), links).await;
     match result {
         Ok(()) => {}
         Err(SessionError::Closed) => tracing::debug!("user disconnected"),
-        Err(e) => tracing::info!("Connection \"{id}\" ended with error: {e}"),
+        Err(e) => tracing::info!("Connection \"${short}\" ended with error: {e}"),
     }
-    tracing::info!("Connection \"{id}\" removed.");
+    tracing::info!("Connection \"${short}\" removed.");
 }

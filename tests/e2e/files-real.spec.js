@@ -244,6 +244,24 @@ test('an upload goes on while another connection is used, and is complete on ret
   expect((await listed).url()).toContain(encodeURIComponent(first)); // the same session, not a new one
 });
 
+test('an upload refused by a proxy is reported to the server log @daily', async ({ page, request }) => {
+  await setup(page, request);
+  await connect(page, HOST);
+  await openPanel(page);
+  // 中間設備自己的錯誤頁：請求到不了本服務。
+  await page.route('**/files/uploads/*/chunk', route => route.fulfill({
+    status: 413, contentType: 'text/html', body: '<html><body>413 Request Entity Too Large</body></html>',
+  }));
+  const upload = makeFile('e2e-upload-proxy.bin', 3 * MIB);
+  await page.locator('#files-input').setInputFiles(upload);
+  await expect(uploadRow(page, 'e2e-upload-proxy.bin')).toContainText('公司網路或代理伺服器阻擋');
+  await expectCleanRemote();
+  await expect.poll(async () => {
+    const entries = await (await page.request.get('api/logs')).json();
+    return JSON.stringify(entries);
+  }).toContain('browser upload report: upload-failed stage=chunk status=413 source=other');
+});
+
 const execute = promisify(execFile);
 
 // cracamole-web 行程的記憶體（bytes）。

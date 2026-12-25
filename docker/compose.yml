@@ -10,6 +10,8 @@ services:
       CRACAMOLE_ADMIN_PASSWORD: ${CRACAMOLE_ADMIN_PASSWORD:?Set a password of at least 12 characters}
       CRACAMOLE_SECURE_COOKIE: ${CRACAMOLE_SECURE_COOKIE:-false}
       CRACAMOLE_TRUSTED_PROXIES: ${CRACAMOLE_TRUSTED_PROXIES:-}
+      # error, warning, info, debug or trace; empty means info.
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       # SFTP single-file limit in bytes; empty means the default (2 GiB).
       CRACAMOLE_MAX_FILE_BYTES: ${CRACAMOLE_MAX_FILE_BYTES:-}
       # WebRTC media path: off unless CRACAMOLE_WEBRTC=1; the TURN relay (internet
@@ -27,6 +29,12 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
+    # At most 5 files of 10 MB are kept; the oldest is discarded.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   # Optional TURN relay for WebRTC over the internet (D-13): browsers that
   # reach cracamole through a reverse proxy / NAT cannot reach its UDP media

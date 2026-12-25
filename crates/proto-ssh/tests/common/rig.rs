@@ -70,6 +70,7 @@ pub async fn connect(beh: Behaviour, extra: &[(&str, &str)]) -> Rig {
         let links = SessionLinks {
             media: None,
             files: Some(files_rx),
+            ..Default::default()
         };
         run_session(reader, w, hs, plugin, cfg, links).await
     });
@@ -123,7 +124,11 @@ impl Rig {
         let (reply, rx) = oneshot::channel();
         let path = path.map(str::to_string);
         self.files
-            .send(FileRequest::List { path, reply })
+            .send(FileRequest::List {
+                path,
+                reply,
+                trace: Default::default(),
+            })
             .await
             .unwrap();
         answer(rx).await
@@ -133,7 +138,11 @@ impl Rig {
         let (reply, rx) = oneshot::channel();
         let path = path.to_string();
         self.files
-            .send(FileRequest::Stat { path, reply })
+            .send(FileRequest::Stat {
+                path,
+                reply,
+                trace: Default::default(),
+            })
             .await
             .unwrap();
         answer(rx).await
@@ -143,7 +152,11 @@ impl Rig {
         let (reply, rx) = oneshot::channel();
         let path = path.to_string();
         self.files
-            .send(FileRequest::Read { path, reply })
+            .send(FileRequest::Read {
+                path,
+                reply,
+                trace: Default::default(),
+            })
             .await
             .unwrap();
         answer(rx).await
@@ -172,6 +185,7 @@ impl Rig {
                 overwrite,
                 chunks: rx,
                 reply,
+                trace: Default::default(),
             })
             .await
             .unwrap();

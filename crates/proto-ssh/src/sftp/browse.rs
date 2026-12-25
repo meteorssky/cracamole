@@ -2,7 +2,7 @@
 
 use super::link::Conn;
 use super::{path, Service};
-use guac_session::{FileEntry, FileError, FileKind, FileReply, Listing};
+use guac_session::{FileEntry, FileError, FileKind, FileReply, FileTrace, Listing};
 use russh::client;
 use russh_sftp::client::error::Error;
 use russh_sftp::protocol::{FileAttributes, FileType, StatusCode};
@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::{timeout_at, Instant};
+use tracing::Instrument;
 
 const MAX_ENTRIES: usize = 10_000;
 /// Total size of the names of one listing, so that huge names cannot replace huge counts.
@@ -38,10 +39,13 @@ fn entry(name: String, attrs: &FileAttributes) -> FileEntry {
 pub(super) async fn stat<H: client::Handler + 'static>(
     service: &Service<H>,
     path: String,
+    trace: &FileTrace,
 ) -> Result<FileEntry, FileError> {
-    let path = path::validate(&path)?;
-    let conn = service.conn().await?;
+    let path = path::validate(&path).inspect_err(|_| trace.fail("path", None))?;
+    let conn = service.conn(trace).await?;
     let attrs = conn.check(
+        trace,
+        "stat",
         service
             .or_stop(async { Ok(conn.raw.stat(path).await) })
             .await?,
@@ -53,26 +57,29 @@ pub(super) async fn list<H: client::Handler + 'static>(
     service: &Service<H>,
     requested: Option<String>,
     reply: &FileReply<Listing>,
+    trace: &FileTrace,
 ) -> Result<Listing, FileError> {
     let requested = match requested.as_deref().or(service.options.root.as_deref()) {
-        Some(p) => path::validate(p)?,
+        Some(p) => path::validate(p).inspect_err(|_| trace.fail("path", None))?,
         None => ".",
     };
-    let conn = service.conn().await?;
-    let real = conn.check(conn.raw.realpath(requested).await)?;
+    let conn = service.conn(trace).await?;
+    let real = conn.check(trace, "realpath", conn.raw.realpath(requested).await)?;
     let real = real.files.into_iter().next().ok_or(FileError::Failed)?;
     let real = path::validate(&real.filename)
         .map_err(|_| FileError::Failed)?
         .to_string();
-    let handle = conn.check(conn.raw.opendir(real.as_str()).await)?.handle;
+    let handle = conn
+        .check(trace, "list", conn.raw.opendir(real.as_str()).await)?
+        .handle;
     let give_up = || service.stop.is_cancelled() || reply.is_closed();
-    let read = read_entries(&conn, &handle, &give_up).await;
+    let read = read_entries(&conn, &handle, &give_up, trace).await;
     // Closed however the reading ended.
-    let _ = conn.check(conn.raw.close(handle).await);
+    let _ = conn.check(trace, "close", conn.raw.close(handle).await);
     let (mut entries, links, truncated) = read?;
     service
         .or_stop(async {
-            resolve_links(&conn, &real, &mut entries, links).await;
+            resolve_links(&conn, &real, &mut entries, links, trace).await;
             Ok(())
         })
         .await?;
@@ -90,6 +97,7 @@ async fn read_entries(
     conn: &Conn,
     handle: &str,
     give_up: &(dyn Fn() -> bool + Sync),
+    trace: &FileTrace,
 ) -> Result<(Vec<FileEntry>, Vec<usize>, bool), FileError> {
     let mut entries = Vec::new();
     let mut links = Vec::new();
@@ -106,7 +114,7 @@ async fn read_entries(
             Err(Error::Status(s)) if s.status_code == StatusCode::Eof => {
                 return Ok((entries, links, false))
             }
-            batch => conn.check(batch)?,
+            batch => conn.check(trace, "list", batch)?,
         };
         for file in batch.files {
             if matches!(file.filename.as_str(), "" | "." | "..") {
@@ -131,7 +139,13 @@ async fn read_entries(
 }
 
 /// Describe each link by its target; one that cannot be followed stays `Other`.
-async fn resolve_links(conn: &Arc<Conn>, dir: &str, entries: &mut [FileEntry], links: Vec<usize>) {
+async fn resolve_links(
+    conn: &Arc<Conn>,
+    dir: &str,
+    entries: &mut [FileEntry],
+    links: Vec<usize>,
+    trace: &FileTrace,
+) {
     let deadline = Instant::now() + LINK_LIMIT;
     let mut pending = links.into_iter().filter(|&i| entries[i].operable);
     let mut stats = JoinSet::new();
@@ -140,7 +154,11 @@ async fn resolve_links(conn: &Arc<Conn>, dir: &str, entries: &mut [FileEntry], l
         while stats.len() < LINK_STATS {
             let Some(i) = pending.next() else { break };
             let (conn, target) = (conn.clone(), path::join(dir, &entries[i].name));
-            stats.spawn(async move { (i, conn.check(conn.raw.stat(target).await)) });
+            let trace = trace.clone();
+            stats.spawn(
+                async move { (i, conn.check(&trace, "stat", conn.raw.stat(target).await)) }
+                    .in_current_span(),
+            );
         }
         match timeout_at(deadline, stats.join_next()).await {
             Ok(Some(Ok((i, Ok(attrs))))) => resolved.push((i, attrs.attrs)),

@@ -18,7 +18,7 @@
 - SSH 未知金鑰必須先核對指紋並保存信任，不得自動略過驗證；撤銷優先於允許，不支援的安全標記與無效 known_hosts 必須拒絕載入。主機身分探測有總時限與共用併發額度，並隨 session／關機取消。
 - 代理來源只透過 `CRACAMOLE_TRUSTED_PROXIES` 明確列出的 peer IP 信任其覆寫的單一 `X-Real-IP`；不得直接信任任意轉送標頭。設定方式見 README。
 - RDP／VNC 解碼圖必須在配置前驗證遠端尺寸並取得共用記憶體額度；VNC 設定了帳密卻只收到「無驗證」時須拒絕連線，不得降級；剪貼簿須限制活動串流數、總 bytes 與閒置時間。終端機貼上不得讓文字內的 ESC／控制碼突破 bracketed paste 邊界。
-- SFTP 檔案內容走 HTTP（分段 POST 上傳、一次性 ticket 下載），不走 Guacamole 指令通道；每個端點須登入，除下載 GET 外檢查同源。tunnel 結束必定移除其檔案登記並中止傳輸。記憶體用量不得隨檔案大小成長；日誌不得含檔案內容、遠端路徑、檔名、ticket 或 upload id。`sftp-root-directory` 只是起始目錄，不得宣稱為隔離。
+- SFTP 檔案內容走 HTTP（分段 POST 上傳、一次性 ticket 下載），不走 Guacamole 指令通道；每個端點須登入，除下載 GET 外檢查同源。tunnel 結束必定移除其檔案登記並中止傳輸。記憶體用量不得隨檔案大小成長；日誌不得含檔案內容、遠端路徑、檔名、遠端錯誤訊息文字、ticket 或 upload id；以 `transfer=` 流水編號串起同一次傳輸。`sftp-root-directory` 只是起始目錄，不得宣稱為隔離。
 - 連線設定保存於私有 JSON／Docker volume。機密目前未做靜態加密，Unix 目錄／檔案權限為 0700／0600；不得宣稱已加密。API 不回傳密碼、私鑰或密語；不得寫入 URL、日誌或 Git。目的地及安全設定不變時，編輯未提供的機密保留，明確空值清除；變更協定、主機、連接埠或安全設定時不得沿用未提供的機密。
 - Windows 桌面版一次性 SSH 的獨立主機信任保存於私有資料目錄的 `ssh-identities.json`，只含目的地與公鑰；須驗證存取權限、原子寫入，並拒絕覆寫衝突的既有身分。
 - daemon 僅監聽私人 loopback，不發布 4822。正式 Compose 預設僅發布主機 loopback HTTP；遠端使用透過 HTTPS reverse proxy，保留 Host 與 WebSocket，啟用 Secure cookie。

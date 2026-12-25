@@ -424,6 +424,11 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   const session = {
     connection,
     sysinfo,
+    // For the server log: what only the browser sees, as `diag` instructions.
+    report(kind, ...values) {
+      if (state !== 'connected') return;
+      tunnel.sendMessage('diag', kind, document.hidden ? '1' : '0', ...values.map(String));
+    },
     // Names this tunnel for the file API; known once connected.
     get fileSessionId() {
       return tunnel.uuid;

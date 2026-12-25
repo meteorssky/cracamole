@@ -37,7 +37,50 @@
 
 use bytes::Bytes;
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::{mpsc, oneshot};
+use tracing::Span;
+
+/// Where a file operation failed, for the log. Never holds a path or a server message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileFailure {
+    /// A fixed word such as `open`, `write` or `rename`.
+    pub step: &'static str,
+    /// The SFTP status name or the kind of transport error.
+    pub status: Option<&'static str>,
+}
+
+/// Travels with a [`FileRequest`]: the span its work is logged in, and the note a plugin leaves
+/// about the step that failed, so that the requester can log the failure once.
+#[derive(Debug, Clone)]
+pub struct FileTrace {
+    pub span: Span,
+    failure: Arc<OnceLock<FileFailure>>,
+}
+
+impl FileTrace {
+    pub fn new(span: Span) -> Self {
+        Self {
+            span,
+            failure: Arc::default(),
+        }
+    }
+
+    /// Keep the first failure; clearing up afterwards must not replace it.
+    pub fn fail(&self, step: &'static str, status: Option<&'static str>) {
+        let _ = self.failure.set(FileFailure { step, status });
+    }
+
+    pub fn failure(&self) -> Option<FileFailure> {
+        self.failure.get().copied()
+    }
+}
+
+impl Default for FileTrace {
+    fn default() -> Self {
+        Self::new(Span::current())
+    }
+}
 
 /// Optional in-process channels of one session. A TCP daemon has none.
 #[derive(Debug, Default)]
@@ -46,11 +89,17 @@ pub struct SessionLinks {
     pub media: Option<mpsc::Sender<Bytes>>,
     /// File requests, front end to plugin.
     pub files: Option<mpsc::Receiver<FileRequest>>,
+    /// The front end's span for this session, so that both sides log the same identity. The
+    /// daemon records the session code in its `sid` field.
+    pub span: Option<Span>,
 }
 
 impl From<Option<mpsc::Sender<Bytes>>> for SessionLinks {
     fn from(media: Option<mpsc::Sender<Bytes>>) -> Self {
-        Self { media, files: None }
+        Self {
+            media,
+            ..Self::default()
+        }
     }
 }
 
@@ -65,16 +114,19 @@ pub enum FileRequest {
     List {
         path: Option<String>,
         reply: FileReply<Listing>,
+        trace: FileTrace,
     },
     Stat {
         path: String,
         reply: FileReply<FileEntry>,
+        trace: FileTrace,
     },
     /// Download. The reply arrives once the file is open; data follows on
     /// [`FileRead::chunks`].
     Read {
         path: String,
         reply: FileReply<FileRead>,
+        trace: FileTrace,
     },
     /// Upload. The reply is the number of bytes written, sent after
     /// [`WriteChunk::Finish`] has been processed (or earlier on failure).
@@ -83,6 +135,7 @@ pub enum FileRequest {
         overwrite: bool,
         chunks: mpsc::Receiver<WriteChunk>,
         reply: FileReply<u64>,
+        trace: FileTrace,
     },
 }
 

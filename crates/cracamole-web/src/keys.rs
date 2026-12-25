@@ -83,6 +83,7 @@ fn field_error(status: StatusCode, field: &'static str, message: &'static str) -
         status,
         message,
         field: Some(field),
+        logged: false,
     }
 }
 
@@ -92,7 +93,7 @@ fn not_found() -> ApiError {
 
 fn key_storage_error(error: std::io::Error) -> ApiError {
     tracing::error!("key storage failed: {error}");
-    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "無法保存金鑰")
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "無法保存金鑰").logged()
 }
 
 /// 解析私鑰並組成儲存層輸入。解密在 blocking thread 進行，額度在解析

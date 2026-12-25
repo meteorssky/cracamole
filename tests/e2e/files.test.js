@@ -324,3 +324,28 @@ test('editor: file transfer is off by default, SSH only, and keeps the contract 
   readOptions({ elements }, 'ssh', params);
   assert.deepStrictEqual(params, {});
 });
+
+test('upload: reports carry fixed words and numbers, and tell a give-up from a cancel', async () => {
+  const run = async (script, extra = {}) => {
+    const server = fakeServer({ script });
+    const reports = [];
+    const aborts = [];
+    server.transport.abort = (_, failed) => aborts.push(failed);
+    await upload(server, 128 * KIB, { onReport: (...report) => reports.push(report), ...extra });
+    return { reports, aborts };
+  };
+  const proxy = await run({ chunk: () => ({ status: 413, body: null }) });
+  assert.deepStrictEqual(proxy.reports, [
+    ['upload-shrunk', 'chunk', 413, 'other', 0, 128 * KIB, 64 * KIB],
+    ['upload-failed', 'chunk', 413, 'other', 0, 0, 128 * KIB],
+  ]);
+  assert.deepStrictEqual(proxy.aborts, [true]);
+  const own = await run({ chunk: () => ({ status: 403, body: { error: '沒有權限。' } }) });
+  assert.deepStrictEqual(own.reports, [['upload-failed', 'chunk', 403, 'service', 0, 0, 128 * KIB]]);
+  const down = await run({ chunk: () => ({ status: 0, body: null }), status: () => ({ status: 0, body: null }) });
+  assert.deepStrictEqual(down.reports, [['upload-exhausted', 'chunk', 0, 'none', 0, 0, 128 * KIB]]);
+  const controller = new AbortController();
+  const cancelled = await run(
+    { chunk: () => { controller.abort(); return null; } }, { signal: controller.signal });
+  assert.deepStrictEqual(cancelled, { reports: [], aborts: [false] });
+});

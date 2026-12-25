@@ -5,6 +5,7 @@ use guac_session::{Params, SessionCtx, SessionError, Status};
 use guac_terminal::{run_terminal, RemoteCmd, RemoteIo, TerminalConfig, TextEncoding};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
+use tracing::Instrument;
 
 /// Run a telnet session over an established byte stream.
 pub async fn run_telnet<S>(
@@ -93,7 +94,7 @@ where
         let _ = wr.shutdown().await;
         Ok::<(), SessionError>(())
         // dropping `to_term` tells the terminal the remote side is gone
-    });
+    }.in_current_span());
 
     let tx = ctx.tx.clone();
     let mut terminal = Box::pin(run_terminal(

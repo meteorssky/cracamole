@@ -34,6 +34,14 @@ impl LogLevel {
         })
     }
 
+    /// The level of the `LOG_LEVEL` variable; unset or empty means [`LogLevel::Info`].
+    pub fn from_env_value(value: Option<&str>) -> Option<Self> {
+        match value {
+            None | Some("") => Some(Self::Info),
+            Some(value) => Self::parse(value),
+        }
+    }
+
     pub fn tracing_level(self) -> tracing::Level {
         match self {
             Self::Error => tracing::Level::ERROR,

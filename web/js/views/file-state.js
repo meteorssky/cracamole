@@ -64,6 +64,8 @@ function createView(record) {
   view.queue = createUploadQueue({
     run: (item, signal, callbacks) => runUpload({
       transport, signal, ...callbacks, file: item.file, path: item.path, overwrite: item.overwrite,
+      // To the tunnel of the session that uploads, on screen or not.
+      onReport: (kind, ...values) => record.session.report?.(kind, ...values),
     }),
     onChange: () => {
       track(view);

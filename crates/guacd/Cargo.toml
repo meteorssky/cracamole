@@ -32,7 +32,7 @@ tokio.workspace = true
 tokio-util = "0.7"
 serde = { version = "1", features = ["derive"] }
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }
 
 [dev-dependencies]
 guac-testkit = { path = "../guac-testkit" }

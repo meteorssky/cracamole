@@ -281,6 +281,17 @@ async fn run(grep: &str, big: bool) {
     ] {
         assert!(!log.contains(forbidden), "日誌出現 {forbidden}：\n{log}");
     }
+    if !big {
+        // 一次成功的上傳與一次被「代理」擋下的上傳，在服務日誌裡看得到。
+        for expected in [
+            "upload completed: bytes=",
+            "browser upload report: upload-shrunk stage=chunk status=413 source=other",
+            "browser upload report: upload-failed stage=chunk status=413 source=other",
+        ] {
+            assert!(log.contains(expected), "日誌缺少 {expected}：\n{log}");
+        }
+        eprintln!("--- server log ---\n{log}--- end of server log ---");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

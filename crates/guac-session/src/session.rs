@@ -16,6 +16,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -623,7 +624,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let SessionLinks { media, files } = links.into();
+    let SessionLinks { media, files, .. } = links.into();
     let cancel = CancellationToken::new();
     // Also cancel when this future is dropped, so nothing keeps serving a vanished session.
     let _cancel_on_drop = cancel.clone().drop_guard();
@@ -631,7 +632,7 @@ where
     let (files, forwarder) = match files.filter(|_| plugin.handles_files()) {
         Some(from) => {
             let (to, plugin_rx) = mpsc::channel(1);
-            let task = tokio::spawn(forward_files(from, to, cancel.clone()));
+            let task = tokio::spawn(forward_files(from, to, cancel.clone()).in_current_span());
             (Some(plugin_rx), Some(task))
         }
         None => (None, None),
@@ -659,56 +660,63 @@ where
         files,
     };
 
-    let mut writer_h = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        'outer: while let Some(out) = out_rx.recv().await {
-            match out {
-                SessionOut::Text(ins) => {
-                    buf.clear();
-                    ins.encode_into(&mut buf);
-                    while buf.len() < 64 * 1024 {
-                        match out_rx.try_recv() {
-                            Ok(SessionOut::Text(more)) => more.encode_into(&mut buf),
-                            Ok(SessionOut::Binary(frame)) => {
-                                // Flush the pending text first, then the
-                                // frame: the frame carries its own wire
-                                // framing (marker + length), so the receiver
-                                // can never confuse the two.
-                                writer.write_all(&buf).await?;
-                                writer.flush().await?;
-                                buf.clear();
-                                frame.encode_wire_into(&mut buf);
-                                writer.write_all(&buf).await?;
-                                writer.flush().await?;
-                                buf.clear();
-                                continue 'outer;
+    // Spawned tasks do not inherit the session's span, which names it in the log.
+    let mut writer_h = tokio::spawn(
+        async move {
+            let mut buf = Vec::new();
+            'outer: while let Some(out) = out_rx.recv().await {
+                match out {
+                    SessionOut::Text(ins) => {
+                        buf.clear();
+                        ins.encode_into(&mut buf);
+                        while buf.len() < 64 * 1024 {
+                            match out_rx.try_recv() {
+                                Ok(SessionOut::Text(more)) => more.encode_into(&mut buf),
+                                Ok(SessionOut::Binary(frame)) => {
+                                    // Flush the pending text first, then the
+                                    // frame: the frame carries its own wire
+                                    // framing (marker + length), so the receiver
+                                    // can never confuse the two.
+                                    writer.write_all(&buf).await?;
+                                    writer.flush().await?;
+                                    buf.clear();
+                                    frame.encode_wire_into(&mut buf);
+                                    writer.write_all(&buf).await?;
+                                    writer.flush().await?;
+                                    buf.clear();
+                                    continue 'outer;
+                                }
+                                Err(_) => break,
                             }
-                            Err(_) => break,
                         }
+                        writer.write_all(&buf).await?;
+                        writer.flush().await?;
                     }
-                    writer.write_all(&buf).await?;
-                    writer.flush().await?;
-                }
-                SessionOut::Binary(frame) => {
-                    buf.clear();
-                    frame.encode_wire_into(&mut buf);
-                    writer.write_all(&buf).await?;
-                    writer.flush().await?;
+                    SessionOut::Binary(frame) => {
+                        buf.clear();
+                        frame.encode_wire_into(&mut buf);
+                        writer.write_all(&buf).await?;
+                        writer.flush().await?;
+                    }
                 }
             }
+            Ok::<(), std::io::Error>(())
         }
-        Ok::<(), std::io::Error>(())
-    });
+        .in_current_span(),
+    );
 
-    let mut reader_h = tokio::spawn(read_loop(
-        reader,
-        ev_tx,
-        out_tx.clone(),
-        sync,
-        cfg.max_clipboard,
-        sysinfo_tx,
-    ));
-    let mut plugin_h = tokio::spawn(plugin.run(ctx, hs.params));
+    let mut reader_h = tokio::spawn(
+        read_loop(
+            reader,
+            ev_tx,
+            out_tx.clone(),
+            sync,
+            cfg.max_clipboard,
+            sysinfo_tx,
+        )
+        .in_current_span(),
+    );
+    let mut plugin_h = tokio::spawn(plugin.run(ctx, hs.params).in_current_span());
 
     let report = |e: &SessionError| {
         tracing::warn!(status = e.status().code(), "session aborted: {e}");

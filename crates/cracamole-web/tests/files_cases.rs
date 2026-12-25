@@ -10,11 +10,15 @@ use axum::{
 use cracamole_web::{
     media::MediaRegistry, router, BackendLink, WebConfig, WebRtcConfig, DEFAULT_MAX_FILE_BYTES,
 };
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use guac_protocol::Parser;
 use guac_session::{
     BoxFuture, FileEntry, FileError, FileKind, FileRead, FileRequest, Listing, Params,
     ProtocolPlugin, SessionCtx, SessionError, WriteChunk,
+};
+use guacd::{
+    config::LogLevel,
+    logging::{init_web, recent_logs, LogEntry},
 };
 use serde_json::{json, Value};
 use std::{
@@ -211,7 +215,7 @@ impl ProtocolPlugin for FakeSsh {
                 let remote = remote.clone();
                 tokio::spawn(async move {
                     match request {
-                        FileRequest::List { path, reply } => {
+                        FileRequest::List { path, reply, .. } => {
                             let _ = reply.send(Ok(Listing {
                                 path: path.unwrap_or_else(|| format!("/home/{number}")),
                                 entries: vec![remote.entry("/dir").unwrap()],
@@ -220,15 +224,16 @@ impl ProtocolPlugin for FakeSsh {
                                 can_download: true,
                             }));
                         }
-                        FileRequest::Stat { path, reply } => {
+                        FileRequest::Stat { path, reply, .. } => {
                             let _ = reply.send(remote.entry(&path));
                         }
-                        FileRequest::Read { path, reply } => remote.read(path, reply).await,
+                        FileRequest::Read { path, reply, .. } => remote.read(path, reply).await,
                         FileRequest::Write {
                             path,
                             overwrite,
                             chunks,
                             reply,
+                            ..
                         } => remote.write(path, overwrite, chunks, reply).await,
                     }
                 });
@@ -262,6 +267,35 @@ struct Tunnel {
     socket: Socket,
     /// 已做 URL 編碼。
     sid: String,
+    /// 連線庫的 id；log 以它區分同時進行的案例。
+    connection: String,
+}
+
+/// 這條連線寫過的 log。
+fn lines(connection: &str) -> Vec<LogEntry> {
+    recent_logs(None, None)
+        .into_iter()
+        .filter(|entry| entry.connection.as_deref() == Some(connection))
+        .collect()
+}
+
+/// 等到這條連線寫出含 `text` 的一行。不用 tokio 計時器：有些案例暫停了時鐘。
+async fn logged(connection: &str, text: &str) -> LogEntry {
+    let deadline = std::time::Instant::now() + SOON;
+    loop {
+        if let Some(entry) = lines(connection)
+            .into_iter()
+            .find(|entry| entry.message.contains(text))
+        {
+            return entry;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no {text:?} in {:#?}",
+            lines(connection)
+        );
+        tokio::task::yield_now().await;
+    }
 }
 
 struct Env {
@@ -286,6 +320,8 @@ async fn env() -> Env {
 }
 
 async fn env_with_limit(max_file_bytes: u64) -> Env {
+    static LOGGING: std::sync::Once = std::sync::Once::new();
+    LOGGING.call_once(|| init_web(LogLevel::Info));
     let directory = tempfile::tempdir().unwrap();
     let shutdown = CancellationToken::new();
     let (events_tx, events) = mpsc::unbounded_channel();
@@ -430,6 +466,7 @@ impl Env {
         Tunnel {
             socket,
             sid: first.args[0].replace('$', "%24"),
+            connection: id.to_owned(),
         }
     }
 
@@ -932,6 +969,14 @@ async fn files_abort_is_repeatable_and_discards_the_upload() {
     env.event("abort /new").await;
     assert_eq!(env.upload_call(sid, &id, "status").await.status, 404);
     assert!(!env.remote.files.lock().unwrap().contains_key("/new"));
+    let line = logged(&tunnel.connection, "upload aborted: ").await;
+    assert_eq!(line.level, "INFO");
+    assert!(
+        line.message
+            .starts_with("upload aborted: reason=user-cancelled bytes=2/4 duration_ms="),
+        "{}",
+        line.message
+    );
 }
 
 #[tokio::test]
@@ -968,6 +1013,13 @@ async fn files_idle_uploads_are_aborted_but_slow_ones_are_not() {
     assert_eq!(env.upload_call(&sid, &kept, "status").await.status, 200);
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(env.upload_call(&sid, &kept, "status").await.status, 404);
+    logged(&tunnel.connection, "upload completed: bytes=5").await;
+    let idle: Vec<_> = lines(&tunnel.connection)
+        .into_iter()
+        .filter(|line| line.message.starts_with("upload aborted: reason=idle"))
+        .collect();
+    assert_eq!(idle.len(), 2, "{idle:?}");
+    assert!(idle.iter().all(|line| line.level == "INFO"));
 }
 
 #[tokio::test]
@@ -1025,6 +1077,17 @@ async fn files_forwarding_to_a_stalled_remote_times_out_without_counting() {
     assert_eq!(answer.status, StatusCode::GATEWAY_TIMEOUT);
     let status = env.upload_call(&sid, &id, "status").await;
     assert_eq!(status.json, json!({"received":2}));
+    let line = logged(&tunnel.connection, "step=forward").await;
+    assert_eq!(line.level, "WARNING");
+    assert_eq!(
+        line.message,
+        "upload failed: step=forward error=timeout sftp=-"
+    );
+    let warnings = lines(&tunnel.connection)
+        .into_iter()
+        .filter(|line| line.level == "WARNING")
+        .count();
+    assert_eq!(warnings, 1, "one failure, one line");
 }
 
 #[tokio::test]
@@ -1297,6 +1360,32 @@ async fn transfers_stop_on(end: End) {
         }
     }
     assert!(!env.remote.files.lock().unwrap().contains_key("/new"));
+
+    let (transfer, close) = match end {
+        End::Logout => ("logout", "logout"),
+        End::Expiry => ("login-expired", "login-expired"),
+        End::Shutdown => ("shutdown", "shutdown"),
+        End::TunnelClose => ("session-ended", "browser-"),
+    };
+    // 尾端的 close 交握有 1 秒上限；時鐘停著就永遠等不到。
+    if matches!(end, End::Expiry) {
+        tokio::time::resume();
+    }
+    for operation in ["upload", "download"] {
+        let line = logged(&tunnel.connection, &format!("{operation} aborted: ")).await;
+        assert!(
+            line.message.contains(&format!("reason={transfer} ")),
+            "{end:?}: {}",
+            line.message
+        );
+        assert_eq!(line.level, "INFO");
+    }
+    let line = logged(&tunnel.connection, "web tunnel closed: ").await;
+    assert!(
+        line.message.contains(&format!("reason={close}")),
+        "{end:?}: {}",
+        line.message
+    );
 }
 
 #[tokio::test]
@@ -1380,4 +1469,180 @@ fn files_server_refuses_to_start_with_an_invalid_size_limit() {
         let text = [output.stdout, output.stderr].concat();
         assert!(String::from_utf8_lossy(&text).contains("CRACAMOLE_MAX_FILE_BYTES"));
     }
+}
+
+#[tokio::test]
+async fn files_dropped_download_is_logged_as_cancelled_by_the_client() {
+    let env = env().await;
+    let tunnel = env.tunnel("ssh").await;
+    let response = env.download(&tunnel.sid, "/endless").await;
+    drop(response);
+    let line = logged(&tunnel.connection, "download aborted: ").await;
+    assert_eq!(line.level, "INFO");
+    assert!(
+        line.message.contains("reason=client-cancelled "),
+        "{}",
+        line.message
+    );
+}
+
+#[tokio::test]
+async fn files_browser_upload_reports_reach_the_log_of_their_tunnel() {
+    fn diag(args: &[&str]) -> Message {
+        let mut text = String::from("4.diag");
+        for arg in args {
+            text.push_str(&format!(",{}.{arg}", arg.len()));
+        }
+        text.push(';');
+        Message::text(text)
+    }
+    let env = env().await;
+    let mut tunnel = env.tunnel("ssh").await;
+    for report in [
+        // 不在白名單內的字串、多出的欄位：整筆忽略。
+        &[
+            "upload-failed",
+            "0",
+            "/etc/passwd",
+            "413",
+            "other",
+            "1",
+            "2",
+            "3",
+        ][..],
+        &[
+            "upload-failed",
+            "0",
+            "chunk",
+            "413",
+            "other",
+            "1",
+            "2",
+            "3",
+            "name",
+        ][..],
+        &[
+            "upload-failed",
+            "0",
+            "chunk",
+            "413",
+            "other",
+            "7",
+            "1024",
+            "4096",
+        ][..],
+        &[
+            "upload-failed",
+            "0",
+            "chunk",
+            "403",
+            "service",
+            "8",
+            "0",
+            "4096",
+        ][..],
+        &[
+            "upload-exhausted",
+            "1",
+            "chunk",
+            "0",
+            "none",
+            "9",
+            "0",
+            "4096",
+        ][..],
+    ] {
+        tunnel.socket.send(diag(report)).await.unwrap();
+    }
+    let lost = logged(&tunnel.connection, "upload-exhausted").await;
+    assert_eq!(lost.level, "WARNING");
+    assert_eq!(
+        lost.message,
+        "browser upload report: upload-exhausted stage=chunk status=0 source=none \
+         transfer=9 sent_bytes=0 file_bytes=4096"
+    );
+    let reports: Vec<_> = lines(&tunnel.connection)
+        .into_iter()
+        .filter(|line| line.message.starts_with("browser upload report: "))
+        .collect();
+    assert_eq!(reports.len(), 3, "{reports:?}");
+    // 中間設備的 413 是警告，本服務自己的 403 不是。
+    assert_eq!(reports[0].level, "WARNING");
+    assert!(reports[0].message.contains("status=413 source=other"));
+    assert_eq!(reports[1].level, "INFO");
+    assert!(reports[1].message.contains("status=403 source=service"));
+    assert!(lines(&tunnel.connection)
+        .iter()
+        .all(|line| !line.raw.contains("passwd")));
+}
+
+#[tokio::test]
+async fn files_tunnel_limit_is_logged() {
+    let env = env().await;
+    let mut tunnels = Vec::new();
+    for _ in 0..32 {
+        tunnels.push(env.tunnel("telnet").await);
+    }
+    let request = builder("POST", "/api/connections", &env.cookie, ORIGIN)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"name":"n","protocol":"telnet","params":{"hostname":"h"}}).to_string(),
+        ))
+        .unwrap();
+    let created = reply(env.app.clone(), request).await;
+    let id = created.json["id"].as_str().unwrap();
+    let mut request = format!("ws://{}/api/connections/{id}/tunnel", env.address)
+        .into_client_request()
+        .unwrap();
+    for (name, value) in [
+        ("origin", format!("http://{}", env.address)),
+        ("cookie", env.cookie.clone()),
+        ("sec-websocket-protocol", "guacamole".to_string()),
+    ] {
+        request.headers_mut().insert(name, value.parse().unwrap());
+    }
+    assert!(connect_async(request).await.is_err());
+    let line = logged(id, "limit").await;
+    assert_eq!(line.level, "WARNING");
+}
+
+#[tokio::test]
+async fn files_abort_after_a_failure_is_not_logged_as_a_user_cancel() {
+    let env = env().await;
+    let tunnel = env.tunnel("ssh").await;
+    let sid = tunnel.sid.clone();
+    let id = env.upload(&sid, "/new", 4).await;
+    assert_eq!(
+        env.upload_call(&sid, &id, "abort?after=failure")
+            .await
+            .status,
+        204
+    );
+    let line = logged(&tunnel.connection, "upload aborted: ").await;
+    assert!(
+        line.message
+            .starts_with("upload aborted: reason=browser-gave-up "),
+        "{}",
+        line.message
+    );
+}
+
+#[tokio::test]
+async fn files_info_level_does_not_log_every_chunk() {
+    let env = env().await;
+    let tunnel = env.tunnel("ssh").await;
+    let sid = tunnel.sid.clone();
+    let id = env.upload(&sid, "/new", 8).await;
+    for (offset, data) in [(0, "ab"), (2, "cd"), (4, "ef"), (6, "gh")] {
+        assert_eq!(env.chunk(&sid, &id, offset, data).await.status, 200);
+    }
+    let done = env.upload_call(&sid, &id, "complete").await;
+    assert_eq!(done.status, StatusCode::CREATED);
+    logged(&tunnel.connection, "upload completed: bytes=8 ").await;
+    let messages: Vec<_> = lines(&tunnel.connection)
+        .into_iter()
+        .filter(|line| line.transfer.is_some())
+        .map(|line| line.message)
+        .collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
 }

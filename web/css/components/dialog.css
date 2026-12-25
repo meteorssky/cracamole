@@ -105,7 +105,7 @@
 
 .log-entry {
   display: grid;
-  grid-template-columns: auto auto auto 1fr;
+  grid-template-columns: auto auto auto auto 1fr;
   align-items: baseline;
   gap: var(--space-2);
   padding: 1px 0;
@@ -152,7 +152,8 @@
   color: var(--text-muted);
 }
 
-.log-entry__target {
+.log-entry__target,
+.log-entry__id {
   color: var(--text-muted);
 }
 
@@ -201,6 +202,10 @@
 
   .log-entry__target {
     display: none;
+  }
+
+  .log-entry__message {
+    grid-column: 1 / -1;
   }
 
   .dialog__form {

@@ -12,6 +12,7 @@ use russh::{ChannelMsg, Disconnect, MethodKind, Pty};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
+use tracing::Instrument;
 
 const CLEAR_SCREEN: &[u8] = b"\x1b[H\x1b[J";
 
@@ -25,6 +26,8 @@ struct Client {
     port: u16,
     entries: Vec<Entry>,
     failure: Arc<Mutex<Option<String>>>,
+    /// russh calls back from its own task.
+    span: tracing::Span,
 }
 
 impl client::Handler for Client {
@@ -51,11 +54,11 @@ impl client::Handler for Client {
         };
         match hostkey::verify(&self.entries, &self.host, self.port, &blob) {
             Verdict::Match => {
-                tracing::debug!("Host key match found for {}", self.host);
+                tracing::debug!(parent: &self.span, "Host key match found for {}", self.host);
                 Ok(true)
             }
             v => {
-                tracing::error!("Host key {:?} for {}", v, self.host);
+                tracing::error!(parent: &self.span, "Host key {:?} for {}", v, self.host);
                 *self.failure.lock().unwrap() =
                     Some("Host key did not match any provided known host keys.".into());
                 Ok(false)
@@ -370,6 +373,7 @@ async fn ssh_task(
         port: settings.port,
         entries: load_known_hosts(&settings)?,
         failure: failure.clone(),
+        span: tracing::Span::current(),
     };
     let mut config = client::Config::default();
     if settings.server_alive_interval > 0 {
@@ -489,7 +493,7 @@ async fn ssh_task(
     let handle = Arc::new(handle);
     let mut collector = tokio::task::JoinSet::new();
     if let Some(tx) = monitor {
-        collector.spawn(crate::collector::run(handle.clone(), tx));
+        collector.spawn(crate::collector::run(handle.clone(), tx).in_current_span());
     }
 
     // ---- file exchange ----
@@ -571,15 +575,18 @@ pub async fn run_ssh(
     // A second channel only when both the connection and the client asked for it: a forced
     // command in authorized_keys runs again for every exec.
     let monitor = (params.get_bool("enable-system-info") && tx.caps().sysinfo).then(|| tx.clone());
-    let mut io = tokio::spawn(ssh_task(
-        settings,
-        encoding,
-        to_term,
-        cmd_rx,
-        monitor,
-        sftp,
-        sftp_shutdown.clone(),
-    ));
+    let mut io = tokio::spawn(
+        ssh_task(
+            settings,
+            encoding,
+            to_term,
+            cmd_rx,
+            monitor,
+            sftp,
+            sftp_shutdown.clone(),
+        )
+        .in_current_span(),
+    );
     let mut term = Box::pin(run_terminal(
         ctx,
         cfg,

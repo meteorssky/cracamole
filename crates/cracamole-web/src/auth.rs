@@ -112,12 +112,13 @@ impl Auth {
         }
     }
 
-    pub async fn logout(&self, headers: &HeaderMap) {
-        if let Some(token) = token(headers) {
-            if let Some(session) = self.sessions.lock().await.remove(token) {
-                session.cancel.cancel();
-            }
-        }
+    /// Whether there was a login to end.
+    pub async fn logout(&self, headers: &HeaderMap) -> bool {
+        let Some(token) = token(headers) else {
+            return false;
+        };
+        let session = self.sessions.lock().await.remove(token);
+        session.inspect(|session| session.cancel.cancel()).is_some()
     }
     pub fn cookie(&self, token: &str) -> String {
         format!(
