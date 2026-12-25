@@ -14,6 +14,7 @@ import { initHealth, showHealth } from './health.js';
 import { hideStats, initStats, refreshStats } from './stats.js';
 import { initSysinfo, refreshSysinfo } from './sysinfo.js';
 import { initFiles, refreshFiles } from './files.js';
+import { clearUploadNotices, releaseFiles, unfinishedUploads } from './file-state.js';
 import {
   autoCollapseChrome, isChromeCollapsed, noteChromeExpanded, setChromeCollapsed, setDrawerOpen, setDrawerOverlay, setToolbarState,
 } from './drawer.js';
@@ -23,7 +24,7 @@ const sessions = new Map(); // connection id -> record
 let current = null; // { connection, session, pane, attempt, identity, state, clipboard, modifiers }
 let attempts = 0;
 let confirmationPending = false;
-let hooks = { onEdit: () => {}, onActive: () => {}, onBackground: () => {}, onSnapshot: () => {}, onTrusted: () => {} };
+let hooks = { onEdit: () => {}, onActive: () => {}, onBackground: () => {}, onSnapshot: () => {}, onTrusted: () => {}, onUploads: () => {} };
 
 const KEEP_KEY = 'cracamole.keepSessions';
 const KEEP_CHOICES = [1, 3, 5, 8]; // 1 = switching disconnects
@@ -32,6 +33,12 @@ let keepLimit = KEEP_DEFAULT;
 
 const alive = record => record.state === 'connecting' || record.state === 'connected';
 const retaining = () => keepLimit > 1;
+
+// Added to a confirmation when going ahead would cancel uploads.
+function uploadWarning(records) {
+  const count = records.reduce((total, record) => total + unfinishedUploads(record), 0);
+  return count ? `有 ${count} 個上傳尚未完成，會一併取消。` : '';
+}
 
 function setStatus(text, dotState) {
   $('terminal-status').textContent = text;
@@ -137,8 +144,9 @@ function setKeybarVisible(visible) {
 function onSessionState(record, state, info) {
   if (sessions.get(record.connection.id) !== record) return;
   record.state = state;
+  const cancelled = state === 'closed' && releaseFiles(record);
   if (record !== current) {
-    onBackgroundState(record, state, info);
+    onBackgroundState(record, state, info, cancelled);
     return;
   }
   const connection = record.connection;
@@ -217,14 +225,15 @@ function explainMissingCredentials(connection, info) {
 }
 
 // A hidden session that ends is dropped; opening it again reconnects and shows any error.
-function onBackgroundState(record, state, info) {
+function onBackgroundState(record, state, info, cancelled) {
   const { id, name } = record.connection;
   if (state === 'connected') {
     hooks.onBackground(id, 'connected', '已連線');
   } else if (state === 'closed') {
     destroy(record);
     hooks.onBackground(id, info.tone === 'error' ? 'error' : 'closed', info.status || '連線已結束');
-    toast('「' + name + '」的背景連線已中斷');
+    // The toast about cancelled uploads already names the connection; do not replace it.
+    if (!cancelled) toast('「' + name + '」的背景連線已中斷');
   }
 }
 
@@ -233,6 +242,7 @@ function destroy(record) {
     sessions.delete(record.connection.id);
     hooks.onSnapshot(record.connection.id, null);
   }
+  releaseFiles(record); // the one place where a session ends from this side
   record.session?.dispose();
   record.pane.remove();
 }
@@ -328,12 +338,13 @@ export async function openSession(connection, { webrtc, recovery } = {}) {
     if (confirmationPending) return;
     confirmationPending = true;
     const names = evict.map(record => '「' + record.connection.name + '」').join('、');
+    const warning = uploadWarning(evict);
     const before = current;
     let confirmed;
     try {
       confirmed = await confirmAction(retaining()
-        ? { title: '已達保持連線上限', message: '開啟「' + connection.name + '」會中斷最久未使用的' + names + '。', confirmLabel: '中斷並開啟' }
-        : { title: '切換連線？', message: '切換至「' + connection.name + '」會中斷' + names + '。', confirmLabel: '中斷並切換' });
+        ? { title: '已達保持連線上限', message: '開啟「' + connection.name + '」會中斷最久未使用的' + names + '。' + warning, confirmLabel: '中斷並開啟' }
+        : { title: '切換連線？', message: '切換至「' + connection.name + '」會中斷' + names + '。' + warning, confirmLabel: '中斷並切換' });
     } finally {
       confirmationPending = false;
     }
@@ -488,14 +499,31 @@ export function closeSession({ fromHistory = false } = {}) {
   leave(fromHistory);
 }
 
+// Asks before going back to the library ends the session on screen.
+async function confirmLeave(target) {
+  if (confirmationPending) return false;
+  confirmationPending = true;
+  try {
+    return await confirmAction({
+      title: '返回連線庫？',
+      message: '返回連線庫會中斷「' + target.connection.name + '」。' + uploadWarning([target]),
+      confirmLabel: '中斷並返回',
+    }) && current === target;
+  } finally {
+    confirmationPending = false;
+  }
+}
+
 // Back to the library; with retention enabled the session keeps running in the background.
-function leaveSession({ fromHistory = false } = {}) {
-  if (!retaining() || !current || !alive(current)) {
-    closeSession({ fromHistory });
+async function leaveSession({ fromHistory = false } = {}) {
+  if (retaining() && current && alive(current)) {
+    detach();
+    leave(fromHistory);
     return;
   }
-  detach();
-  leave(fromHistory);
+  // The back button asks only when uploads would be lost; history navigation asks in popstate.
+  if (current && uploadWarning([current]) && !await confirmLeave(current)) return;
+  closeSession({ fromHistory });
 }
 
 function leave(fromHistory) {
@@ -512,6 +540,7 @@ export function discardSession(id) {
 }
 
 export function closeAllSessions() {
+  clearUploadNotices(); // the ones about to be cancelled are still announced
   for (const record of [...sessions.values()]) if (record !== current) drop(record);
   closeSession();
 }
@@ -530,14 +559,33 @@ function initKeepLimit() {
   keepLimit = KEEP_CHOICES.includes(stored) ? stored : KEEP_DEFAULT;
   render();
   for (const option of options) {
-    option.addEventListener('click', () => {
-      keepLimit = Number(option.dataset.keep);
+    option.addEventListener('click', async () => {
+      const next = Number(option.dataset.keep);
+      // The session on screen always counts as one of the kept ones.
+      const excess = () => surplus(current ? next - 1 : next > 1 ? next : 0, current);
+      const warning = uploadWarning(excess());
+      if (warning) {
+        if (confirmationPending) return;
+        confirmationPending = true;
+        const names = excess().map(record => '「' + record.connection.name + '」').join('、');
+        let confirmed;
+        try {
+          confirmed = await confirmAction({
+            title: '調低保持連線上限？',
+            message: '調低上限會中斷' + names + '。' + warning,
+            confirmLabel: '中斷並調整',
+          });
+        } finally {
+          confirmationPending = false;
+        }
+        if (!confirmed) return;
+      }
+      keepLimit = next;
       render();
       try {
         localStorage.setItem(KEEP_KEY, String(keepLimit));
       } catch { /* keep for this page only */ }
-      // The session on screen always counts as one of the kept ones.
-      for (const record of surplus(current ? keepLimit - 1 : retaining() ? keepLimit : 0, current)) drop(record);
+      for (const record of excess()) drop(record);
     });
   }
 }
@@ -568,19 +616,7 @@ export function initStage(callbacks) {
     }
     const target = current;
     history.pushState({ cracamole: 'session', id: target.connection.id }, '', '#session');
-    if (confirmationPending) return;
-    confirmationPending = true;
-    let confirmed;
-    try {
-      confirmed = await confirmAction({
-        title: '返回連線庫？',
-        message: '返回連線庫會中斷「' + target.connection.name + '」。',
-        confirmLabel: '中斷並返回',
-      });
-    } finally {
-      confirmationPending = false;
-    }
-    if (confirmed && current === target) closeSession();
+    if (await confirmLeave(target)) closeSession();
   });
   $('overlay-trust').addEventListener('click', () => {
     const target = current;
@@ -595,7 +631,7 @@ export function initStage(callbacks) {
   initStats(() => current);
   initHealth(() => reconnect());
   initSysinfo(() => current);
-  initFiles(() => current);
+  initFiles(() => current, { onSummary: (id, text) => hooks.onUploads(id, text) });
   $('toggle-keybar').addEventListener('click', () => setKeybarVisible($('keybar').hidden));
   $('send-cad').addEventListener('click', () => current?.session?.sendCombo(CTRL_ALT_DEL));
   $('toggle-clipboard').addEventListener('click', () => {
@@ -644,6 +680,9 @@ export function initStage(callbacks) {
     event.returnValue = '';
   });
   window.addEventListener('pagehide', () => {
-    for (const record of sessions.values()) record.session?.dispose();
+    for (const record of sessions.values()) {
+      releaseFiles(record);
+      record.session?.dispose();
+    }
   });
 }

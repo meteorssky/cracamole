@@ -12,6 +12,7 @@ const recentUsed = new Map();
 let lastUsed = {}; // connection id -> epoch ms
 const LAST_USED_KEY = 'cracamole.lastUsed';
 const statuses = new Map();
+const uploads = new Map(); // connection id -> upload counts of its session, as text
 const snapshots = new Map(); // connection id -> { canvas, time }; memory only
 const SNAPSHOT_KEY = 'cracamole.snapshots';
 let snapshotsOn = true;
@@ -242,9 +243,16 @@ function openProps(connection, status, extra) {
   return {
     type: 'button', 'data-open-id': connection.id,
     title: [connection.name, endpoint(connection),
-      keyReferenceText(connection, state.get('keys')), status.text, extra].filter(Boolean).join('\n'),
+      keyReferenceText(connection, state.get('keys')), status.text, uploads.get(connection.id), extra]
+      .filter(Boolean).join('\n'),
     onclick: () => handlers.onOpen(connection),
   };
+}
+
+// Text, not colour; not a live region, so progress is never read out on its own.
+function uploadNote(id, props = {}) {
+  const text = uploads.get(id);
+  return text ? el('span', { class: 'card__uploads', ...props }, text) : null;
 }
 
 function renderOpen() {
@@ -260,7 +268,8 @@ function renderOpen() {
     el('button', {
       ...openProps(connection, status), class: 'open-list__item',
       'data-active': connection.id === active.id ? 'true' : null,
-    }, name('open-list__name', connection), statusDot(status), badge(connection)))));
+    }, name('open-list__name', connection), statusDot(status), uploadNote(connection.id),
+    badge(connection)))));
 
   const openIds = new Set(items.map(({ connection }) => connection.id));
   renderHome({
@@ -281,7 +290,7 @@ function renderOpen() {
       },
       el('span', { class: 'preview__picture' }, shot ? shot.canvas : '尚無畫面'),
       el('span', { class: 'preview__bar' },
-        name('preview__name', connection), statusDot(status), badge(connection),
+        name('preview__name', connection), statusDot(status), uploadNote(connection.id), badge(connection),
         shot ? el('span', { class: 'preview__time' }, shot.time) : null)));
   }));
 }
@@ -321,7 +330,9 @@ function card(connection, inPinnedGroup) {
   const keyText = keyReferenceText(connection, state.get('keys'));
   const trustLabel = !trusted ? null : status.text === '身分不符' ? '已保存指紋' : '已信任';
   // 開啟按鈕的 ::after 蓋住整張卡片，滑鼠停在任何位置看到的都是這段提示。
-  const summary = [connection.name, '狀態：' + status.text, keyText,
+  const uploadId = uploads.has(connection.id)
+    ? 'uploads-' + (inPinnedGroup ? 'pinned-' : '') + connection.id : null;
+  const summary = [connection.name, '狀態：' + status.text, uploads.get(connection.id), keyText,
     [trustLabel, readOnly ? '唯讀' : null].filter(Boolean).join('・')].filter(Boolean).join('\n');
   return el(
     'article',
@@ -337,6 +348,7 @@ function card(connection, inPinnedGroup) {
           'data-action': 'open',
           type: 'button',
           'aria-label': '連線 ' + connection.name,
+          'aria-describedby': uploadId,
           title: summary,
           onclick: () => {
             handlers.onOpen(connection);
@@ -351,7 +363,8 @@ function card(connection, inPinnedGroup) {
       keyText ? el('span', { class: 'card__key', title: keyText }, keyText) : null,
       trusted ? (trustLabel === '已信任' ? policyIcon('trusted', trustLabel)
         : policyIcon('pinnedIdentity', trustLabel, 'warning')) : null,
-      readOnly ? policyIcon('readOnly', '唯讀') : null),
+      readOnly ? policyIcon('readOnly', '唯讀') : null,
+      uploadNote(connection.id, { id: uploadId })),
     el('button', {
       class: 'btn btn--quiet card__more', type: 'button', 'data-action': 'menu',
       'aria-label': connection.name + ' 的更多動作', title: '更多動作',
@@ -475,6 +488,9 @@ export function setConnections(list) {
   for (const id of statuses.keys()) {
     if (!ids.has(id)) statuses.delete(id);
   }
+  for (const id of uploads.keys()) {
+    if (!ids.has(id)) uploads.delete(id);
+  }
   renderLibrary();
 }
 
@@ -510,6 +526,21 @@ function initSnapshots() {
     } catch { /* keep for this page only */ }
     render();
     renderOpen();
+  });
+}
+
+let uploadRender = false;
+
+export function setUploads(id, text) {
+  if ((uploads.get(id) || '') === text) return;
+  if (text) uploads.set(id, text);
+  else uploads.delete(id);
+  // Choosing many files changes the count once per file: redraw once for all of them.
+  if (uploadRender) return;
+  uploadRender = true;
+  queueMicrotask(() => {
+    uploadRender = false;
+    renderLibrary();
   });
 }
 

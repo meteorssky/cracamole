@@ -276,7 +276,7 @@
 }
 
 /* 金鑰說明排在端點與圖示之後；同一行放不下才換行，不擠掉端點。 */
-.card__meta:has(.card__key) {
+.card__meta:has(.card__key, .card__uploads) {
   flex-wrap: wrap;
 }
 
@@ -285,6 +285,33 @@
   max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 上傳狀態自成一行，端點與主機名稱不被擠掉；卡片因此變高時上下留白。 */
+.card__uploads {
+  flex: none;
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.card__meta > .card__uploads {
+  flex-basis: 100%;
+  order: 2;
+}
+
+.card:has(.card__uploads) {
+  padding-block: var(--space-1);
+}
+
+.open-list__item:has(.card__uploads) {
+  flex-wrap: wrap;
+  padding-block: var(--space-1);
+}
+
+.open-list__item > .card__uploads {
+  flex-basis: 100%;
+  order: 1;
+  text-align: start;
 }
 
 .card__policy {

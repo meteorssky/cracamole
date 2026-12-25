@@ -152,6 +152,18 @@ export async function runUpload({
 const ACTIVE = ['uploading', 'finishing'];
 export const isActive = item => ACTIVE.includes(item.state);
 export const isPending = item => item.state === 'queued' || isActive(item);
+/** Lost if the session ends now: not uploaded yet, including those waiting for a decision. */
+export const isUnfinished = item => isPending(item) || item.state === 'conflict';
+
+/** What the connection library says about one session's uploads; '' when there is nothing to say. */
+export function uploadSummary(items) {
+  const count = test => items.filter(test).length;
+  return [
+    ['上傳中', count(isPending)],
+    ['待確認', count(item => item.state === 'conflict')],
+    ['上傳失敗', count(item => item.state === 'failed')],
+  ].filter(([, total]) => total > 0).map(([label, total]) => label + ' ' + total).join('・');
+}
 
 /**
  * At most `limit` uploads run; the rest wait. States:

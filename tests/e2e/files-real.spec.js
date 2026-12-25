@@ -16,6 +16,7 @@ const MIB = 1024 * 1024;
 const REMOTE = env.CRACAMOLE_FILES_REMOTE_DIR;
 const BIG = Number(env.CRACAMOLE_FILES_BIG_BYTES || 0);
 const HOST = 'SFTP 主機';
+const SECOND = 'SFTP 第二台';
 const PLAIN = '未啟用檔案';
 
 let local; // 本機暫存目錄，跑完刪除
@@ -48,7 +49,7 @@ async function setup(page, request) {
   await login(page, { fresh: true });
   const headers = { Origin: new URL(page.url()).origin };
   const existing = await (await page.request.get('api/connections')).json();
-  for (const [name, extra] of [[HOST, { 'enable-sftp': 'true' }], [PLAIN, {}]]) {
+  for (const [name, extra] of [[HOST, { 'enable-sftp': 'true' }], [PLAIN, {}], [SECOND, { 'enable-sftp': 'true' }]]) {
     if (existing.some(connection => connection.name === name)) continue;
     const created = await page.request.post('api/connections', {
       headers,
@@ -193,7 +194,8 @@ test('closing the session mid-upload leaves no temporary file; a new session use
   const second = await openPanel(page);
   expect(second).not.toBe(first);
   // 面板說明上一個工作階段的上傳已取消，且沒有殘留的上傳列。
-  await expect(panel(page).locator('#files-status')).toContainText('已因工作階段切換、中斷或重新連線而取消');
+  await expect(panel(page).locator('#files-status'))
+    .toContainText('「' + HOST + '」有 1 個上傳尚未完成，已因工作階段中斷、結束或重新連線而取消');
   await expect(panel(page).locator('.files__upload')).toHaveCount(0);
   const stale = await page.request.post('api/sessions/' + encodeURIComponent(first) + '/files/list', {
     headers: { Origin: new URL(page.url()).origin }, data: { path: null },
@@ -209,6 +211,37 @@ test('logging out mid-upload leaves no temporary file @daily', async ({ page, re
   await menuClick(page, '#logout');
   await expect(page.locator('#login-view')).toBeVisible();
   await expectCleanRemote();
+});
+
+test('an upload goes on while another connection is used, and is complete on return @daily', async ({ page, request }) => {
+  await setup(page, request);
+  await connect(page, HOST);
+  const first = await openPanel(page);
+  await slowChunks(page, 400);
+  const upload = makeFile('e2e-upload-background.bin', 12 * MIB + 9);
+  await page.locator('#files-input').setInputFiles(upload);
+  await expect(uploadRow(page, 'e2e-upload-background.bin')).toContainText('上傳中');
+  await expect.poll(() => leftovers().filter(name => name.endsWith('.part')).length).toBe(1);
+
+  await page.locator('#toggle-library').click();
+  await connect(page, PLAIN);
+  await expect(panel(page)).toBeHidden();
+  console.log(`echo while uploading in the background: ${await echoes(page)} ms`);
+  expect(fs.existsSync(path.join(REMOTE, 'e2e-upload-background.bin'))).toBe(false); // still going
+  await expect(page.locator('#toast'))
+    .toContainText('「' + HOST + '」：e2e-upload-background.bin 上傳完成', { timeout: 60000 });
+  expect(await sha256(path.join(REMOTE, 'e2e-upload-background.bin'))).toBe(await sha256(upload));
+  expect(leftovers()).toEqual([]);
+
+  await page.locator('#toggle-library').click();
+  await page.getByRole('button', { name: '連線 ' + HOST, exact: true }).click();
+  await expect(page.locator('#terminal-status')).toHaveText('已連線');
+  await expect(panel(page)).toBeVisible();
+  await expect(uploadRow(page, 'e2e-upload-background.bin')).toContainText('已完成');
+  await expect(panel(page).locator('.files__entry', { hasText: 'e2e-upload-background.bin' })).toBeVisible();
+  const listed = page.waitForRequest(req => req.url().endsWith('/files/list'));
+  await panel(page).getByRole('button', { name: '重新整理' }).click();
+  expect((await listed).url()).toContain(encodeURIComponent(first)); // the same session, not a new one
 });
 
 const execute = promisify(execFile);
