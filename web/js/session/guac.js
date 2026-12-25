@@ -5,6 +5,7 @@ import { guardDisplay } from './decode.js';
 import { createHealth } from './health.js';
 import { MODIFIER_KEYSYMS } from './keys.js';
 import { classify } from './reasons.js';
+import { drawSnapshot } from './snapshot.js';
 import { watchSuspension } from './suspend.js';
 import { createStats } from './stats.js';
 import { attachSysinfo, sysinfoEnabled } from './sysinfo.js';
@@ -166,6 +167,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
   let wasConnected = false;
   let disposed = false;
   let webrtc = null; // startWebRTC handle, only while the media path runs
+  let mediaVideo = null; // the <video> that replaced the canvas, once it renders
   let webrtcStarted = false; // one attempt per session; failure reopens without webrtc
   // Phase 3 (D-15): the H.264 media path exists in proto-rdp and proto-vnc —
   // the plugins that deliver encoded frames over the media channel. Other
@@ -345,6 +347,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
         // The video replaces the canvas as the visual; the canvas host is
         // hidden (it receives no image frames in `?webrtc=1` mode anyway).
         host.hidden = true;
+        mediaVideo = video;
         // Mouse events must keep flowing through the Guacamole client, so bind
         // a second Mouse to the video; the one on the hidden display element
         // simply stops receiving events. Keyboard focus stays on the mount.
@@ -382,6 +385,7 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
     if (webrtc) {
       webrtc.stop();
       webrtc = null;
+      mediaVideo = null;
     }
   }
 
@@ -463,6 +467,17 @@ export function createSession({ connection, mount, onState, onClipboard, onModif
         mountWidth: mount.clientWidth,
         mountHeight: mount.clientHeight,
       };
+    },
+    // A small still of what is on screen now, or null when there is no picture yet.
+    snapshot() {
+      if (state !== 'connected') return null;
+      if (mediaVideo) {
+        if (mediaVideo.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return null;
+        return drawSnapshot(mediaVideo, mediaVideo.videoWidth, mediaVideo.videoHeight);
+      }
+      if (!display.getWidth() || !display.getHeight()) return null;
+      const picture = display.flatten();
+      return drawSnapshot(picture, picture.width, picture.height);
     },
     // Called before the session is hidden so no key stays pressed on the remote.
     release() {

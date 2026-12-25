@@ -78,6 +78,7 @@
 
 .open-list__items {
   display: grid;
+  grid-template-columns: minmax(0, 1fr); /* long names are cut, not pushed out */
   gap: var(--space-1);
   margin: 0;
   padding: 0;

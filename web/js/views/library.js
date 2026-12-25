@@ -3,11 +3,18 @@ import { state } from '../state.js';
 import { defaultPort, endpoint, protocolLabel, quickAddress } from '../util/protocols.js';
 import { keyReferenceText } from '../util/keys.js';
 import { closeCardMenu, openCardMenu, openCardMenuId, setDrawerOpen } from './drawer.js';
+import { renderHome } from './home.js';
+import { attachPeek, hidePeek } from './peek.js';
 
 let connections = [];
 let active = { id: null, dot: 'idle', text: '' };
 const recentUsed = new Map();
+let lastUsed = {}; // connection id -> epoch ms
+const LAST_USED_KEY = 'cracamole.lastUsed';
 const statuses = new Map();
+const snapshots = new Map(); // connection id -> { canvas, time }; memory only
+const SNAPSHOT_KEY = 'cracamole.snapshots';
+let snapshotsOn = true;
 let pinned = new Set();
 let collapsed = new Set();
 let selectedFilter = 'all';
@@ -40,6 +47,20 @@ function rememberRecent(id) {
   recentUsed.set(id, ++sequence);
   while (recentUsed.size > 50) recentUsed.delete(recentUsed.keys().next().value);
   saveSet('cracamole-recent', recentUsed.keys());
+  lastUsed = Object.fromEntries(Object.entries({ ...lastUsed, [id]: Date.now() })
+    .filter(([key]) => recentUsed.has(key)));
+  try {
+    localStorage.setItem(LAST_USED_KEY, JSON.stringify(lastUsed));
+  } catch { /* storage may be blocked */ }
+}
+
+function readLastUsed() {
+  try {
+    const value = JSON.parse(localStorage.getItem(LAST_USED_KEY) || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
 }
 
 function groupName(connection) {
@@ -153,12 +174,13 @@ function renderRecent() {
   const recent = sorted(connections.filter(connection =>
     connection.id !== active.id && recentUsed.has(connection.id),
   )).slice(0, 3);
+  hidePeek();
   const nav = $('recent-connections');
   const inMenu = Boolean(nav.closest('#toolbar-menu')); // drawer.js moves the group by width
   nav.hidden = recent.length === 0;
   nav.replaceChildren(...recent.map(connection => {
     const status = openConnections([connection], statuses)[0]?.status;
-    return el('button', {
+    const button = el('button', {
       class: 'btn btn--quiet btn--small recent-connections__button' + (inMenu ? ' statusbar__item' : ''),
       type: 'button',
       role: inMenu ? 'menuitem' : null,
@@ -168,6 +190,13 @@ function renderRecent() {
       onclick: () => handlers.onOpen(connection),
     }, status ? el('span', { class: 'dot', 'data-state': status.dot, 'aria-hidden': 'true' }) : null,
     el('span', { class: 'recent-connections__name' }, connection.name));
+    if (status) {
+      attachPeek(button, connection.name, () => {
+        handlers.onPeek(connection.id); // refresh it first: a hidden session keeps receiving its screen
+        return snapshots.get(connection.id);
+      });
+    }
+    return button;
   }));
 }
 
@@ -200,30 +229,61 @@ function statusDot(status) {
       status.text));
 }
 
+// Rebuild a list of open connections without losing keyboard focus.
+function replaceOpen(list, items) {
+  const focusedId = list.contains(document.activeElement) ? document.activeElement.dataset.openId : null;
+  list.replaceChildren(...items);
+  if (!focusedId) return;
+  const button = [...list.querySelectorAll('button')].find(item => item.dataset.openId === focusedId);
+  (button || $('library-search')).focus({ preventScroll: true });
+}
+
+function openProps(connection, status, extra) {
+  return {
+    type: 'button', 'data-open-id': connection.id,
+    title: [connection.name, endpoint(connection),
+      keyReferenceText(connection, state.get('keys')), status.text, extra].filter(Boolean).join('\n'),
+    onclick: () => handlers.onOpen(connection),
+  };
+}
+
 function renderOpen() {
   const section = $('open-connections');
-  const list = section.querySelector('ul');
-  const focusedId = list.contains(document.activeElement) ? document.activeElement.dataset.openId : null;
   const items = openConnections(sorted(connections), statuses);
   section.hidden = items.length === 0;
   $('open-connections-title').textContent = '已開啟（' + items.length + '）';
-  list.replaceChildren(...items.map(({ connection, status }) => el('li', {},
+  const badge = connection => el('span', { class: 'badge', 'data-protocol': connection.protocol },
+    protocolLabel(connection.protocol));
+  const name = (className, connection) => el('span', { class: className },
+    el('span', { class: 'visually-hidden' }, '切換至 '), connection.name);
+  replaceOpen(section.querySelector('ul'), items.map(({ connection, status }) => el('li', {},
     el('button', {
-      class: 'open-list__item', type: 'button', 'data-open-id': connection.id,
+      ...openProps(connection, status), class: 'open-list__item',
       'data-active': connection.id === active.id ? 'true' : null,
-      'aria-label': '切換至 ' + connection.name + '（' + status.text + '）',
-      title: [connection.name, endpoint(connection),
-        keyReferenceText(connection, state.get('keys')), status.text].filter(Boolean).join('\n'),
-      onclick: () => handlers.onOpen(connection),
-    },
-    el('span', { class: 'open-list__name' }, connection.name),
-    statusDot(status),
-    el('span', { class: 'badge', 'data-protocol': connection.protocol },
-      protocolLabel(connection.protocol))))));
-  if (focusedId) {
-    const button = [...list.querySelectorAll('button')].find(item => item.dataset.openId === focusedId);
-    (button || $('library-search')).focus({ preventScroll: true });
-  }
+    }, name('open-list__name', connection), statusDot(status), badge(connection)))));
+
+  const openIds = new Set(items.map(({ connection }) => connection.id));
+  renderHome({
+    connections,
+    recent: sorted(connections.filter(item => recentUsed.has(item.id) && !openIds.has(item.id))),
+    openCount: items.length,
+    lastUsed: id => lastUsed[id],
+    onOpen: connection => handlers.onOpen(connection),
+  });
+  // The same connections as large pictures on the empty stage.
+  const previews = $('open-previews');
+  previews.hidden = !snapshotsOn || items.length === 0;
+  replaceOpen(previews.querySelector('ul'), previews.hidden ? [] : items.map(({ connection, status }) => {
+    const shot = snapshots.get(connection.id);
+    return el('li', { class: 'preview' },
+      el('button', {
+        ...openProps(connection, status, shot ? '畫面擷取於 ' + shot.time : null), class: 'preview__open',
+      },
+      el('span', { class: 'preview__picture' }, shot ? shot.canvas : '尚無畫面'),
+      el('span', { class: 'preview__bar' },
+        name('preview__name', connection), statusDot(status), badge(connection),
+        shot ? el('span', { class: 'preview__time' }, shot.time) : null)));
+  }));
 }
 
 function togglePin(id) {
@@ -418,6 +478,41 @@ export function setConnections(list) {
   renderLibrary();
 }
 
+// `take` returns the new picture (or null to keep the old one); without it the picture is dropped.
+export function setSnapshot(id, take) {
+  if (!take) {
+    if (snapshots.delete(id)) renderOpen();
+    return;
+  }
+  if (!snapshotsOn) return;
+  let canvas = null;
+  try {
+    canvas = take();
+  } catch { /* a missing picture must never get in the way of leaving a session */ }
+  if (!canvas) return;
+  const time = new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+  snapshots.set(id, { canvas, time });
+  renderOpen();
+}
+
+function initSnapshots() {
+  const toggle = $('toggle-snapshots');
+  const render = () => toggle.setAttribute('aria-pressed', String(snapshotsOn));
+  try {
+    snapshotsOn = localStorage.getItem(SNAPSHOT_KEY) !== 'off';
+  } catch { /* storage may be blocked */ }
+  render();
+  toggle.addEventListener('click', () => {
+    snapshotsOn = !snapshotsOn;
+    if (!snapshotsOn) snapshots.clear();
+    try {
+      localStorage.setItem(SNAPSHOT_KEY, snapshotsOn ? 'on' : 'off');
+    } catch { /* keep for this page only */ }
+    render();
+    renderOpen();
+  });
+}
+
 // Status of a session that is not on screen.
 export function setSessionStatus(id, dot, text) {
   statuses.set(id, { dot, text });
@@ -439,6 +534,8 @@ export function initLibrary(callbacks) {
   handlers = callbacks;
   pinned = readSet('cracamole-pinned');
   collapsed = readCollapsed();
+  initSnapshots();
+  lastUsed = readLastUsed();
   for (const id of [...readSet('cracamole-recent')].slice(-50)) recentUsed.set(id, ++sequence);
   $('add-connection').addEventListener('click', () => handlers.onAdd());
   const search = $('library-search');
