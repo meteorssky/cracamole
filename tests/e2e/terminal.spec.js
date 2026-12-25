@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
-const { compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection: addSavedConnection, cardAction, menuClick } = require('./helpers');
+const { docker, compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection: addSavedConnection, cardAction, menuClick } = require('./helpers');
 
 async function addConnection(page, name, protocol, host = 'backend', port = '', password = 'tester-pw', options = {}) {
   if (protocol === 'ssh' && host === 'backend' && !options.untrusted) {
@@ -307,8 +307,28 @@ test('Java-free connection editing, credential redaction, restart persistence an
   await expect(page.getByRole('button', { name: `連線 ${name} edited`, exact: true })).toHaveCount(0);
 });
 
+// The docker CLI itself can stall for tens of seconds on a loaded host, so a slow or failed query
+// only means "ask again"; how long the shutdown took is read from Docker's own timestamps.
+function containerState(id) {
+  try {
+    return JSON.parse(docker(['inspect', '--format', '{{json .State}}', id]));
+  } catch {
+    return { Status: 'unknown' };
+  }
+}
+
+// Read this right after the kill: Docker keeps only its latest 256 events, health checks included.
+// The end of the range is rounded down to a whole second, so it has to lie one second ahead.
+function lastKillTime(id) {
+  const times = docker(['events', '--since', '10m', '--until=-1s', '--filter', `container=${id}`,
+    '--filter', 'event=kill', '--format', '{{.TimeNano}}']).trim().split('\n');
+  expect(times.at(-1), 'Docker recorded no kill event').toMatch(/^\d+$/);
+  return Number(BigInt(times.at(-1)) / 1000000n);
+}
+
 for (const signal of ['SIGTERM', 'SIGINT']) {
   test(`Java-free ${signal} shuts down with an active browser SSH session`, async ({ page, request }) => {
+    test.slow();
     await ready(request);
     await login(page);
     const name = `Shutdown ${signal} ${Date.now()}`;
@@ -320,15 +340,18 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     await page.keyboard.type(`printf ready > ${file}`);
     await page.keyboard.press('Enter');
     await expect.poll(() => remoteFile(file)).toBe('ready');
-    const start = Date.now();
+    const id = compose(['ps', '--quiet', 'web']).trim();
     try {
       compose(['kill', '--signal', signal, 'web']);
-      await expect.poll(() => JSON.parse(compose(['ps', '--all', '--format', 'json', 'web'])).State).toBe('exited');
-      expect(JSON.parse(compose(['ps', '--all', '--format', 'json', 'web'])).ExitCode).toBe(0);
-      expect(Date.now() - start).toBeLessThan(10000);
+      const killed = lastKillTime(id);
+      let state;
+      await expect.poll(() => (state = containerState(id)).Status, { timeout: 90000 }).toBe('exited');
+      expect(state.ExitCode).toBe(0);
+      expect(Date.parse(state.FinishedAt) - killed).toBeLessThan(10000);
       await expect(page.locator('#terminal-status')).toHaveText('連線已結束');
     } finally {
-      compose(['start', 'web']);
+      // Not `start`: that does nothing while the container is still stopping, and it would stay down.
+      compose(['restart', 'web']);
       await ready(request);
     }
   });

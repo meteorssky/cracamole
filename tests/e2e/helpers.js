@@ -15,15 +15,20 @@ function run(command, args) {
   return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 });
 }
 
+// The docker CLI on the fixture host, over ssh when that host is remote.
+function docker(args) {
+  const remote = process.env.CRACAMOLE_E2E_SSH;
+  return remote
+    ? run('ssh', [...SSH_OPTIONS, remote, ['docker', ...args].map(shellQuote).join(' ')])
+    : run('docker', args);
+}
+
 function compose(args) {
   const remote = process.env.CRACAMOLE_E2E_SSH;
   const directory = process.env.CRACAMOLE_E2E_REMOTE_DIR;
   if (remote && !directory) throw new Error('CRACAMOLE_E2E_REMOTE_DIR is required');
   const file = remote ? `${directory}/docker/compose.e2e.yml` : path.resolve(__dirname, '../../docker/compose.e2e.yml');
-  const command = ['compose', '-p', 'cracamole-e2e', '-f', file, ...args];
-  return remote
-    ? run('ssh', [...SSH_OPTIONS, remote, ['docker', ...command].map(shellQuote).join(' ')])
-    : run('docker', command);
+  return docker(['compose', '-p', 'cracamole-e2e', '-f', file, ...args]);
 }
 
 // Contents of a file inside a fixture container ('' when it does not exist yet).
@@ -177,11 +182,18 @@ async function addConnection(page, name, protocol, host = 'backend', port = '', 
 // Card actions live in the card's "⋯" menu; `label` is the menu item's accessible name.
 async function cardAction(page, name, label, { card = page } = {}) {
   const trigger = card.getByRole('button', { name: `${name} 的更多動作`, exact: true });
-  // Scrolling the list closes the menu, and the scroll event arrives a frame late: let it pass first.
-  await trigger.scrollIntoViewIfNeeded();
-  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await trigger.click();
-  await page.getByRole('menuitem', { name: label, exact: true }).click();
+  const item = page.getByRole('menuitem', { name: label, exact: true });
+  // Right after a save the list is drawn again, which replaces the card and closes its menu, so an
+  // interrupted attempt starts over. Nothing is repeated once the menu item has been clicked.
+  await expect(async () => {
+    if (!await item.isVisible()) {
+      // Scrolling the list closes the menu, and the scroll event arrives a frame late: let it pass first.
+      await trigger.scrollIntoViewIfNeeded({ timeout: 5000 });
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await trigger.click({ timeout: 5000 });
+    }
+    await item.click({ timeout: 2000 });
+  }).toPass({ timeout: 30000 });
 }
 
 // Toolbar actions that live in the "more" menu.
@@ -190,4 +202,4 @@ async function menuClick(page, selector) {
   await page.locator(selector).click();
 }
 
-module.exports = { menuClick, cardAction, PASSWORD, compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection, shellQuote, selectProtocol, protocolLabel };
+module.exports = { menuClick, cardAction, PASSWORD, docker, compose, remoteFile, rdpExec, ready, login, visibleInk, addConnection, shellQuote, selectProtocol, protocolLabel };
