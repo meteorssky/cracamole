@@ -32,6 +32,8 @@ SSH 主機系統資訊（僅 Linux、預設關閉）：連線參數 `enable-syst
 
 SSH 檔案交換（SFTP，預設關閉）：連線參數 `enable-sftp`、`sftp-root-directory`（只是起始目錄，非隔離）、`sftp-disable-upload`、`sftp-disable-download`，`read-only` 亦禁止上傳；單檔上限 `CRACAMOLE_MAX_FILE_BYTES`（預設 2 GiB）。檔案內容走 HTTP（`/api/sessions/{sid}/files/*`），經行程內 `FileRequest` channel（`crates/guac-session/src/files.rs`）交給 `proto-ssh/src/sftp/`。切換連線或返回連線庫時上傳在背景繼續；工作階段結束（中斷、重新連線、斷線、淘汰、登出）才取消。瀏覽器端的檔案狀態跟著工作階段（`web/js/views/file-state.js`），只在 `stage.js` 的結束點釋放。限制見 README；端對端測試為 `crates/cracamole-web/tests/browser_files.rs`。
 
+日誌：`crates/guacd/src/logging.rs` 為唯一的格式與過濾處（獨立 `guacd` 維持 C 版格式，`cracamole-web` 另含時間、模組與識別）。`conn`／`sid`／`transfer` 由 tracing span 帶出，`tokio::spawn` 須明確 `.in_current_span()` 或 `.instrument(…)`。`debug`／`trace` 只套用本 workspace 的 crate（新增 crate 時更新 `WORKSPACE_TARGETS`）。說明見 README「除錯與日誌」。
+
 終端機編碼：SSH／Telnet 預設 UTF-8，`character-encoding` 可明確選擇 Big5、GBK、GB18030 與日韓等舊編碼；僅轉換遠端終端機文字。SSH 驗證與 Web／Guacamole 仍用 Unicode，RDP 剪貼簿維持 Unicode；不得正規化密碼。跨封包解碼、不可表示輸入的整批拒絕及真實瀏覽器字形比較見 README 與 `scripts/text_dev.sh`。C oracle 須明確傳入 `--allow-terminal-encoding-extension`，不能把前綴不符當作相容。
 
 ## C 版參考原始碼

@@ -49,7 +49,7 @@ fn entry(name: &str) -> FileEntry {
 
 async fn serve(request: FileRequest, events: mpsc::UnboundedSender<String>) {
     match request {
-        FileRequest::List { path, reply } => {
+        FileRequest::List { path, reply, .. } => {
             let _ = reply.send(Ok(Listing {
                 path: path.unwrap_or_else(|| "/home".into()),
                 entries: vec![entry("a")],
@@ -58,7 +58,7 @@ async fn serve(request: FileRequest, events: mpsc::UnboundedSender<String>) {
                 can_download: true,
             }));
         }
-        FileRequest::Stat { path, reply } => {
+        FileRequest::Stat { path, reply, .. } => {
             let _ = reply.send(if path == "/a" {
                 Ok(entry("a"))
             } else {
@@ -182,6 +182,7 @@ async fn start(mode: Mode, media: Option<mpsc::Sender<Bytes>>) -> (Harness, Vec<
         let links = SessionLinks {
             media,
             files: Some(files_rx),
+            ..Default::default()
         };
         run_session(reader, w, hs, plugin, cfg, links).await
     });
@@ -202,7 +203,14 @@ async fn start(mode: Mode, media: Option<mpsc::Sender<Bytes>>) -> (Harness, Vec<
 fn stat(path: &str) -> (FileRequest, oneshot::Receiver<Result<FileEntry, FileError>>) {
     let (reply, answer) = oneshot::channel();
     let path = path.to_string();
-    (FileRequest::Stat { path, reply }, answer)
+    (
+        FileRequest::Stat {
+            path,
+            reply,
+            trace: Default::default(),
+        },
+        answer,
+    )
 }
 
 /// The channel is closed for good: waiting sees it and sending fails.
@@ -228,7 +236,11 @@ async fn requests_reach_the_plugin_and_are_answered() {
 
     let (reply, answer) = oneshot::channel();
     h.files
-        .send(FileRequest::List { path: None, reply })
+        .send(FileRequest::List {
+            path: None,
+            reply,
+            trace: Default::default(),
+        })
         .await
         .unwrap();
     let listing = answer.await.unwrap().unwrap();
@@ -247,6 +259,7 @@ async fn requests_reach_the_plugin_and_are_answered() {
             overwrite: false,
             chunks,
             reply,
+            trace: Default::default(),
         })
         .await
         .unwrap();
@@ -270,6 +283,7 @@ async fn either_side_notices_a_dropped_transfer_end() {
         .send(FileRequest::Read {
             path: "/a".into(),
             reply,
+            trace: Default::default(),
         })
         .await
         .unwrap();
@@ -287,6 +301,7 @@ async fn either_side_notices_a_dropped_transfer_end() {
             overwrite: true,
             chunks,
             reply,
+            trace: Default::default(),
         })
         .await
         .unwrap();

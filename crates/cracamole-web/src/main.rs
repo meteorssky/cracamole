@@ -11,13 +11,13 @@ const HTTP_DRAIN: Duration = Duration::from_secs(2);
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let level = std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into());
-    let Some(level) = guacd::config::LogLevel::parse(&level) else {
+    let value = std::env::var_os("LOG_LEVEL").map(|value| value.to_string_lossy().into_owned());
+    let Some(level) = guacd::config::LogLevel::from_env_value(value.as_deref()) else {
         eprintln!("Invalid LOG_LEVEL");
         return ExitCode::FAILURE;
     };
-    guacd::logging::init(level);
-    match run().await {
+    guacd::logging::init_web(level);
+    match run(level).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!("{error}");
@@ -26,7 +26,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<(), String> {
+async fn run(level: guacd::config::LogLevel) -> Result<(), String> {
     let password = std::env::var("CRACAMOLE_ADMIN_PASSWORD")
         .map_err(|_| "請設定 CRACAMOLE_ADMIN_PASSWORD（至少 12 個字元）".to_string())?;
     let address: SocketAddr = std::env::var("CRACAMOLE_HTTP_BIND")
@@ -42,6 +42,20 @@ async fn run() -> Result<(), String> {
         Some(value) => cracamole_web::parse_max_file_bytes(Some(&value.to_string_lossy()))?,
         None => cracamole_web::DEFAULT_MAX_FILE_BYTES,
     };
+    let trusted_proxies = cracamole_web::parse_trusted_proxies(
+        &std::env::var("CRACAMOLE_TRUSTED_PROXIES").unwrap_or_default(),
+    )?;
+    // The effective settings, none of them secret.
+    let settings = format!(
+        "log_level={} webrtc={} max_file_bytes={max_file_bytes} trusted_proxies={}",
+        guacd::logging::level_name(&level.tracing_level()),
+        if webrtc.enabled { "on" } else { "off" },
+        if trusted_proxies.is_empty() {
+            "none"
+        } else {
+            "set"
+        },
+    );
     let shutdown = CancellationToken::new();
     // The daemon lives in this process and is reached over in-memory pipes: it has no
     // authentication, so it must not be reachable through any socket.
@@ -53,9 +67,7 @@ async fn run() -> Result<(), String> {
             std::env::var_os("CRACAMOLE_DATA_DIR").unwrap_or_else(|| "data".into()),
         ),
         secure_cookie: std::env::var("CRACAMOLE_SECURE_COOKIE").is_ok_and(|s| s == "true"),
-        trusted_proxies: cracamole_web::parse_trusted_proxies(
-            &std::env::var("CRACAMOLE_TRUSTED_PROXIES").unwrap_or_default(),
-        )?,
+        trusted_proxies,
         backend: cracamole_web::BackendLink::Memory(daemon),
         shutdown: shutdown.clone(),
         // Phase 3 Stage 0d: one media registry per process, shared by the
@@ -69,7 +81,8 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     tracing::info!(
-        "cracamole web listening on {}",
+        "cracamole web {} listening on {}: {settings}",
+        env!("CARGO_PKG_VERSION"),
         listener.local_addr().map_err(|e| e.to_string())?
     );
     tokio::task::spawn_blocking(guac_terminal::FontSet::warm_up);

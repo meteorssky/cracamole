@@ -15,8 +15,8 @@ mod session;
 
 pub use error::SessionError;
 pub use files::{
-    FileEntry, FileError, FileKind, FileRead, FileReply, FileRequest, Listing, SessionLinks,
-    WriteChunk,
+    FileEntry, FileError, FileFailure, FileKind, FileRead, FileReply, FileRequest, FileTrace,
+    Listing, SessionLinks, WriteChunk,
 };
 pub use handshake::{handshake, ClientCaps, Handshake, HANDSHAKE_TIMEOUT};
 pub use net::connect_tcp;

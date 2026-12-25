@@ -53,3 +53,5 @@ openh264 = "=0.9.10"
 
 # 瀏覽器端對端測試的行程內 SSH 伺服器（browser_files.rs）。
 russh = { version = "0.65", default-features = false, features = ["ring", "flate2", "rsa"] }
+# log_identity.rs 共用 proto-ssh 的測試 SSH 伺服器與假 SFTP。
+sha1 = "0.11"

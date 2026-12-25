@@ -22,22 +22,48 @@ function delay(ms, signal) {
   });
 }
 
+/** Who answered: this service (its JSON error), something else, or nobody. */
+const sourceOf = result => {
+  if (result.status === 0) return 'none';
+  return isServerError(result.body) ? 'service' : 'other';
+};
+
 /**
  * Upload one file. Resolves to { outcome: 'done' | 'conflict' | 'cancelled' | 'failed', message }.
  * Every transport call resolves to { status, body }; status 0 is a network error or a timeout.
  * Anything but 'done' aborts the upload on the server.
+ *
+ * onReport(kind, stage, status, source, transfer, a, b) tells the server log about what it may
+ * not see itself (see crates/cracamole-web/src/diag.rs). Only fixed words and numbers.
  */
 export async function runUpload({
   transport, file, path, overwrite = false, signal,
-  onProgress = () => {}, onFinishing = () => {}, sleep = delay,
+  onProgress = () => {}, onFinishing = () => {}, onReport = () => {}, sleep = delay,
 }) {
   let id = null;
+  let transfer = 0;
+  let confirmed = 0;
+  let exhausted = false;
+  // The request the outcome so far comes from.
+  let stage = 'create';
+  let answer = { status: 0, body: null };
+  const note = (name, result) => {
+    stage = name;
+    answer = result;
+    return result;
+  };
+  const report = (kind, a, b) => onReport(kind, stage, answer.status, sourceOf(answer), transfer, a, b);
   const cancelled = () => Boolean(signal?.aborted);
   const end = (outcome, message = '') => {
-    if (id !== null && outcome !== 'done') transport.abort(id);
+    if (outcome === 'failed') report(exhausted ? 'upload-exhausted' : 'upload-failed', confirmed, file.size);
+    if (id !== null && outcome !== 'done') transport.abort(id, outcome !== 'cancelled');
     return { outcome, message };
   };
   const fail = message => end('failed', message);
+  const giveUp = message => {
+    exhausted = true;
+    return fail(message);
+  };
   const failStatus = result => fail(result.status === 404 ? GONE : errorMessage(result.status, result.body));
   const received = result => {
     const value = result.body?.received;
@@ -47,7 +73,7 @@ export async function runUpload({
   let created;
   for (let attempt = 1; ; attempt += 1) {
     if (cancelled()) return end('cancelled');
-    created = await transport.create(path, file.size, overwrite);
+    created = note('create', await transport.create(path, file.size, overwrite));
     if (!RETRYABLE.has(created.status) || attempt > MAX_RETRIES) break;
     await sleep(backoff(attempt), signal);
   }
@@ -55,6 +81,7 @@ export async function runUpload({
   if (created.status === 201 && typeof created.body?.upload_id === 'string'
       && Number.isSafeInteger(chunk) && chunk > 0) {
     id = created.body.upload_id;
+    if (Number.isSafeInteger(created.body.transfer)) transfer = created.body.transfer;
   }
   if (cancelled()) return end('cancelled');
   if (id === null) {
@@ -64,11 +91,11 @@ export async function runUpload({
     }
     // The create request is tiny: a foreign 403/413 page means something in between answered.
     if ([201, 403, 413].includes(created.status) && !isServerError(created.body)) return fail(BLOCKED_MESSAGE);
+    exhausted = RETRYABLE.has(created.status);
     return fail(errorMessage(created.status, created.body));
   }
 
   let chunkSize = chunk;
-  let confirmed = 0;
   let attempts = 0; // failures of the current chunk
   let finishes = 0;
   for (;;) {
@@ -79,19 +106,24 @@ export async function runUpload({
       try {
         data = await file.slice(offset, offset + chunkSize).arrayBuffer(); // one chunk in memory
       } catch {
+        note('read', { status: 0, body: null });
         return fail('無法讀取本機檔案。檔案可能已被移動或修改。');
       }
       if (cancelled()) return end('cancelled');
-      if (data.byteLength === 0) return fail('本機檔案已變更，請重新選擇後再上傳。');
+      if (data.byteLength === 0) {
+        note('read', { status: 0, body: null });
+        return fail('本機檔案已變更，請重新選擇後再上傳。');
+      }
       const result = await transport.chunk(id, offset, data, {
         signal,
         onProgress: sent => onProgress(Math.min(file.size, offset + sent)),
       });
       if (cancelled()) return end('cancelled');
-      const { status } = result;
+      const { status } = note('chunk', result);
       if (status === 413 || (status === 403 && !isServerError(result.body))) {
         if (data.byteLength <= MIN_CHUNK) return fail(BLOCKED_MESSAGE);
         chunkSize = Math.max(MIN_CHUNK, Math.floor(data.byteLength / 2));
+        report('upload-shrunk', data.byteLength, chunkSize);
         onProgress(confirmed);
         continue;
       }
@@ -99,18 +131,22 @@ export async function runUpload({
         const value = received(result);
         if (value === null) return status === 200 ? fail(BLOCKED_MESSAGE) : failStatus(result);
         if (value > offset) attempts = 0;
-        else if (++attempts > MAX_RETRIES) return fail('伺服器未能接收資料，請稍後再試一次。');
+        else if (++attempts > MAX_RETRIES) return giveUp('伺服器未能接收資料，請稍後再試一次。');
         confirmed = value;
         onProgress(confirmed);
         continue;
       }
       if (!RETRYABLE.has(status)) return failStatus(result);
       attempts += 1;
-      if (attempts > MAX_RETRIES) return failStatus(result);
+      if (attempts > MAX_RETRIES) {
+        exhausted = true;
+        return failStatus(result);
+      }
       onProgress(confirmed);
       await sleep(backoff(attempts), signal);
       if (cancelled()) return end('cancelled');
       const state = await transport.status(id);
+      if (!RETRYABLE.has(state.status)) note('status', state);
       const value = state.status === 200 ? received(state) : null;
       if (value !== null) {
         if (value > confirmed) attempts = 0;
@@ -123,7 +159,7 @@ export async function runUpload({
 
     if (cancelled()) return end('cancelled');
     onFinishing();
-    const done = await transport.complete(id);
+    const done = note('complete', await transport.complete(id));
     if (done.status === 201) return end('done');
     if (cancelled()) return end('cancelled');
     finishes += 1;
@@ -132,12 +168,13 @@ export async function runUpload({
       if (value === null) {
         return isServerError(done.body) ? end('conflict', done.body.error) : fail(BLOCKED_MESSAGE);
       }
-      if (finishes > MAX_RETRIES) return fail('伺服器收到的資料不完整，請重新上傳。');
+      if (finishes > MAX_RETRIES) return giveUp('伺服器收到的資料不完整，請重新上傳。');
       confirmed = value;
     } else if (RETRYABLE.has(done.status)) {
-      if (finishes > MAX_RETRIES) return fail(UNCONFIRMED);
+      if (finishes > MAX_RETRIES) return giveUp(UNCONFIRMED);
       await sleep(backoff(finishes), signal);
       const state = await transport.status(id);
+      if (!RETRYABLE.has(state.status)) note('status', state);
       // Gone after a lost reply: the server may well have finished it.
       if (state.status === 404) return fail(UNCONFIRMED);
       if (state.status === 200) confirmed = received(state) ?? confirmed;
@@ -312,6 +349,6 @@ export function createTransport(sid, { onUnauthorized = () => {}, XHR = globalTh
     }),
     status: id => post(upload(id) + '/status'),
     complete: id => post(upload(id) + '/complete', { timeout: CHUNK_TIMEOUT_MS }),
-    abort: id => post(upload(id) + '/abort'),
+    abort: (id, failed = false) => post(upload(id) + '/abort' + (failed ? '?after=failure' : '')),
   };
 }

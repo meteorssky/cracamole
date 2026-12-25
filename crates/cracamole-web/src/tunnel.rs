@@ -19,6 +19,7 @@ use axum::{
 use futures_util::SinkExt;
 use guac_protocol::{Instruction, Parser, MAX_BINARY_FRAME_BYTES};
 use guac_session::{InstructionReader, SessionInput, SessionLinks};
+use guacd::logging::short_id;
 use rtc::peer_connection::sdp::RTCSessionDescription;
 use serde::Deserialize;
 use serde_json::json;
@@ -27,6 +28,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf},
     net::TcpStream,
 };
+use tracing::Instrument;
 
 trait Pipe: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Pipe for T {}
@@ -34,6 +36,8 @@ type BackendStream = Box<dyn Pipe>;
 
 /// Memory bound of one in-process tunnel pipe in each direction.
 const PIPE_BYTES: usize = 64 * 1024;
+/// Tunnels open at once, over all logins.
+pub(crate) const MAX_TUNNELS: usize = 32;
 
 async fn open_stream(
     link: &crate::BackendLink,
@@ -157,6 +161,23 @@ pub async fn upgrade(
         .get(&id)
         .await
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "找不到連線"))?;
+    // Names this tunnel in every log line of both sides; `sid` is recorded once the daemon has
+    // chosen the session id. An error span, so that no log level removes it.
+    let span = tracing::error_span!("tunnel", conn = %connection.id, sid = tracing::field::Empty);
+    let login = (expires, cancel);
+    open_tunnel(app, connection, size, login, ws)
+        .instrument(span)
+        .await
+}
+
+async fn open_tunnel(
+    app: Arc<App>,
+    connection: Connection,
+    size: Size,
+    (expires, cancel): (std::time::Instant, tokio_util::sync::CancellationToken),
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let span = tracing::Span::current();
     // The server-side WebRTC switch (CRACAMOLE_WEBRTC) is a hard gate: when
     // it is off, `?webrtc=1` is ignored — no media channel and no `webrtc`
     // handshake instruction — so even a stale client that still sends it gets
@@ -181,11 +202,10 @@ pub async fn upgrade(
             );
             ApiError::new(StatusCode::CONFLICT, message)
         })?;
-    let permit = app
-        .tunnels
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "連線數已達上限"))?;
+    let permit = app.tunnels.clone().try_acquire_owned().map_err(|_| {
+        tracing::warn!("web tunnel rejected: the limit of {MAX_TUNNELS} tunnels is reached");
+        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "連線數已達上限").logged()
+    })?;
 
     // Phase 3 Stage 0d: a `?webrtc=1` session gets a daemon→web H.264 media
     // channel. The sender rides the `BackendLink::Memory` triple into the
@@ -200,6 +220,7 @@ pub async fn upgrade(
         media_tx = Some(tx);
         let entry = app.media.get_or_create(&connection.id);
         entry.attach_rx(rx);
+        entry.set_span(span.clone());
         tracing::info!("web tunnel requested WebRTC media for {}", connection.id);
         Some(entry)
     } else {
@@ -211,6 +232,7 @@ pub async fn upgrade(
     let links = SessionLinks {
         media: media_tx,
         files: Some(files_rx),
+        span: Some(span.clone()),
     };
 
     // `links` is moved into `connect` (consumed by `open_stream`).
@@ -228,22 +250,22 @@ pub async fn upgrade(
                 let _ = app.media.remove(&connection.id);
             }
             tracing::warn!("web tunnel handshake failed: {error}");
-            return Err(ApiError::new(StatusCode::BAD_GATEWAY, "無法建立終端機連線"));
+            return Err(ApiError::new(StatusCode::BAD_GATEWAY, "無法建立終端機連線").logged());
         }
         Err(_elapsed) => {
             if media_entry.is_some() {
                 let _ = app.media.remove(&connection.id);
             }
-            return Err(ApiError::new(
-                StatusCode::GATEWAY_TIMEOUT,
-                "終端機服務握手逾時",
-            ));
+            tracing::warn!("web tunnel handshake with the daemon timed out after 15s");
+            return Err(ApiError::new(StatusCode::GATEWAY_TIMEOUT, "終端機服務握手逾時").logged());
         }
     };
+    // A TCP daemon (tests only) cannot record it itself.
+    span.record("sid", short_id(&backend.2));
     // 必須在連線 id 送給瀏覽器之前登記；任何結束路徑丟棄它即移除。
-    let registration = app
-        .files
-        .register(&backend.2, files_tx, cancel.clone(), expires);
+    let registration =
+        app.files
+            .register(&backend.2, files_tx, cancel.clone(), expires, span.clone());
     Ok(ws
         .protocols(["guacamole"])
         .read_buffer_size(8192)
@@ -259,60 +281,66 @@ pub async fn upgrade(
         // binary messages are rejected. A stalled browser is still bounded by
         // the 5-second send timeout in `send_binary`/`send`, not by this cap.
         .max_write_buffer_size(MAX_BINARY_FRAME_BYTES + 64 * 1024)
-        .on_upgrade(move |socket| async move {
-            let _permit = permit;
-            let started = std::time::Instant::now();
-            tracing::info!(
-                "web tunnel opened: {} ({}, {}x{})",
-                connection.id,
-                connection.protocol,
-                size.width,
-                size.height
-            );
-            // Phase 3 Stage 0d: start the media pump for a `?webrtc=1`
-            // session. It waits for the signaling endpoint to build the
-            // RtcSession before forwarding, so access units that arrive early
-            // buffer in the bounded channel instead of being lost (the first
-            // one is the keyframe).
-            let pump = media_entry
-                .as_ref()
-                .map(|entry| crate::media::spawn_media_pump(Arc::clone(entry)));
-            let result = bridge(
-                socket,
-                backend,
-                DiagLog::new(&connection.id),
-                size.wants_sysinfo(),
-                Lifetime {
-                    expires,
-                    cancel,
-                    shutdown: app.shutdown.clone(),
-                },
-                registration,
-            )
-            .await;
-            // Phase 3 Stage 0d: tear the media path down when the tunnel ends
-            // (AGENTS.md hard requirement — logout / session expiry / shutdown
-            // must close the tunnel and its UDP resources). Removing the
-            // entry, closing the peer connection and dropping the receiver
-            // makes the daemon's next `send_media` report `Closed`, stopping
-            // H.264 encoding and releasing the ICE/DTLS/UDP resources.
-            if let Some(entry) = &media_entry {
-                let _ = app.media.remove(&connection.id);
-                entry.shutdown().await;
-                if let Some(pump) = pump {
-                    // Bound the wait: the pump exits on the cancel signal, but
-                    // a wedged `send_frame` must not stall tunnel teardown.
-                    let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
+        .on_upgrade(move |socket| {
+            async move {
+                let _permit = permit;
+                let started = std::time::Instant::now();
+                tracing::info!(
+                    "web tunnel opened: {} ({}, {}x{})",
+                    connection.id,
+                    connection.protocol,
+                    size.width,
+                    size.height
+                );
+                // Phase 3 Stage 0d: start the media pump for a `?webrtc=1`
+                // session. It waits for the signaling endpoint to build the
+                // RtcSession before forwarding, so access units that arrive early
+                // buffer in the bounded channel instead of being lost (the first
+                // one is the keyframe).
+                let pump = media_entry
+                    .as_ref()
+                    .map(|entry| crate::media::spawn_media_pump(Arc::clone(entry)));
+                let result = bridge(
+                    socket,
+                    backend,
+                    DiagLog::new(&connection.id),
+                    size.wants_sysinfo(),
+                    Lifetime {
+                        expires,
+                        cancel,
+                        shutdown: app.shutdown.clone(),
+                    },
+                    registration,
+                )
+                .await;
+                // Phase 3 Stage 0d: tear the media path down when the tunnel ends
+                // (AGENTS.md hard requirement — logout / session expiry / shutdown
+                // must close the tunnel and its UDP resources). Removing the
+                // entry, closing the peer connection and dropping the receiver
+                // makes the daemon's next `send_media` report `Closed`, stopping
+                // H.264 encoding and releasing the ICE/DTLS/UDP resources.
+                if let Some(entry) = &media_entry {
+                    let _ = app.media.remove(&connection.id);
+                    entry.shutdown().await;
+                    if let Some(pump) = pump {
+                        // Bound the wait: the pump exits on the cancel signal, but
+                        // a wedged `send_frame` must not stall tunnel teardown.
+                        let _ = tokio::time::timeout(Duration::from_secs(2), pump).await;
+                    }
+                }
+                let seconds = started.elapsed().as_secs();
+                match result {
+                    Ok(reason) => tracing::info!(
+                        "web tunnel closed: {} after {seconds}s reason={reason}",
+                        connection.id
+                    ),
+                    Err(error) => tracing::warn!(
+                        "web tunnel failed: {} after {seconds}s: {error}",
+                        connection.id
+                    ),
                 }
             }
-            let seconds = started.elapsed().as_secs();
-            match result {
-                Ok(()) => tracing::info!("web tunnel closed: {} after {seconds}s", connection.id),
-                Err(error) => tracing::warn!(
-                    "web tunnel failed: {} after {seconds}s: {error}",
-                    connection.id
-                ),
-            }
+            .instrument(span)
         }))
 }
 
@@ -357,6 +385,15 @@ pub async fn webrtc_signal(
         .media
         .get(&id)
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "請先以 webrtc 模式開啟終端機連線"))?;
+    let span = entry.span();
+    negotiate(app, entry, body).instrument(span).await
+}
+
+async fn negotiate(
+    app: Arc<App>,
+    entry: Arc<crate::media::MediaEntry>,
+    body: SignalRequest,
+) -> Result<Json<serde_json::Value>, ApiError> {
     // Pilot: no renegotiation. A second offer while a session exists is
     // rejected instead of leaking the first peer connection.
     if entry.rtc().is_some() {
@@ -392,12 +429,12 @@ pub async fn webrtc_signal(
             .await
             .map_err(|e| {
                 tracing::warn!("webrtc signal: session build failed: {e}");
-                ApiError::new(StatusCode::BAD_GATEWAY, "WebRTC 工作階段建立失敗")
+                ApiError::new(StatusCode::BAD_GATEWAY, "WebRTC 工作階段建立失敗").logged()
             })?,
     );
     let answer = rtc.answer(offer).await.map_err(|e| {
         tracing::warn!("webrtc signal: answer failed: {e}");
-        ApiError::new(StatusCode::BAD_GATEWAY, "WebRTC 協商失敗")
+        ApiError::new(StatusCode::BAD_GATEWAY, "WebRTC 協商失敗").logged()
     })?;
     tracing::info!(
         "webrtc answer candidates: host={} srflx={} relay={}",
@@ -558,7 +595,7 @@ async fn bridge(
     sysinfo: bool,
     lifetime: Lifetime,
     files: files::Registration,
-) -> Result<(), String> {
+) -> Result<&'static str, String> {
     let Lifetime {
         expires,
         cancel,
@@ -569,18 +606,20 @@ async fn bridge(
     let mut peer_closed = false;
     let expiry = tokio::time::sleep_until(tokio::time::Instant::from_std(expires));
     tokio::pin!(expiry);
-    'bridge: loop {
+    // Why the tunnel ended, for the log.
+    let reason = 'bridge: loop {
         tokio::select! {
-            _=cancel.cancelled()=>break,
-            _=shutdown.cancelled()=>break,
-            _=&mut expiry=>break,
+            // A revoked login past its time is an expiry, not a logout.
+            _=cancel.cancelled()=>break if std::time::Instant::now()>=expires {"login-expired"} else {"logout"},
+            _=shutdown.cancelled()=>break "shutdown",
+            _=&mut expiry=>break "login-expired",
             unit=reader.read()=>{
-                let Some(unit)=unit.map_err(|e|e.to_string())? else {break};
+                let Some(unit)=unit.map_err(|e|e.to_string())? else {break "session-ended"};
                 match unit {
                     SessionInput::Instruction(instruction)=>{
                         let closed=instruction.opcode=="disconnect";
                         send(&mut socket,instruction).await?;
-                        if closed {break}
+                        if closed {break "session-ended"}
                     }
                     SessionInput::Binary(frame)=>{
                         send_binary(&mut socket, frame.encode()).await?;
@@ -588,7 +627,7 @@ async fn bridge(
                 }
             }
             message=socket.recv()=>{
-                let Some(message)=message else {break};
+                let Some(message)=message else {break "browser-closed"};
                 match message.map_err(|e|e.to_string())? {
                     Message::Text(text)=>{
                         parser.feed(text.as_bytes()).map_err(|e|e.to_string())?;
@@ -601,7 +640,7 @@ async fn bridge(
                                 || (sysinfo && instruction.opcode == "sysinfo") {
                                 tokio::time::timeout(Duration::from_secs(5),writer.write_all(&instruction.encode())).await
                                     .map_err(|_|"backend write timeout".to_string())?.map_err(|e|e.to_string())?;
-                                if instruction.opcode == "disconnect" { break 'bridge; }
+                                if instruction.opcode == "disconnect" { break 'bridge "browser-disconnect"; }
                             } else {return Err("unsupported browser instruction".into())}
                         }
                     }
@@ -609,7 +648,7 @@ async fn bridge(
                         // Tungstenite 自動排入回覆，必須 flush 才能完成關閉交握。
                         socket.flush().await.map_err(|e|e.to_string())?;
                         peer_closed = true;
-                        break
+                        break "browser-closed"
                     },
                     Message::Ping(bytes)=>{socket.send(Message::Pong(bytes)).await.map_err(|e|e.to_string())?;}
                     Message::Pong(_)=>{},
@@ -617,7 +656,7 @@ async fn bridge(
                 }
             }
         }
-    }
+    };
     // 關閉交握可能要等一下；檔案傳輸立即中止。
     drop(files);
     let _ = writer.shutdown().await;
@@ -642,7 +681,7 @@ async fn bridge(
         })
         .await;
     }
-    Ok(())
+    Ok(reason)
 }
 
 #[cfg(test)]

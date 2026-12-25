@@ -28,6 +28,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
+use tracing::Instrument;
 
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -63,9 +64,19 @@ pub struct MediaEntry {
     /// Cancelled by [`MediaEntry::shutdown`] when the tunnel closes; the pump
     /// exits and drops the receiver.
     closed: CancellationToken,
+    /// The tunnel's log span, for what signaling and the pump report.
+    span: Mutex<tracing::Span>,
 }
 
 impl MediaEntry {
+    pub(crate) fn set_span(&self, span: tracing::Span) {
+        *self.span.lock().unwrap_or_else(|p| p.into_inner()) = span;
+    }
+
+    pub(crate) fn span(&self) -> tracing::Span {
+        self.span.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     fn new() -> Self {
         let (rtc_ready, _) = watch::channel(false);
         Self {
@@ -73,6 +84,7 @@ impl MediaEntry {
             rtc: Mutex::new(None),
             rtc_ready,
             closed: CancellationToken::new(),
+            span: Mutex::new(tracing::Span::none()),
         }
     }
 
@@ -191,45 +203,49 @@ impl MediaRegistry {
 /// (`send_frame` fails), or the tunnel closes (the cancel signal fires and the
 /// receiver is dropped, which makes the daemon's `send_media` report `Closed`).
 pub fn spawn_media_pump(entry: Arc<MediaEntry>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let Some(mut rx) = entry.take_rx() else {
-            // No receiver attached: nothing to pump. In production the tunnel
-            // always attaches one before spawning; this only guards a misuse.
-            return;
-        };
-        let mut rtc_ready = entry.subscribe_rtc_ready();
-        let closed = entry.closed_token();
-        // Wait for signaling to store the RtcSession (or the tunnel to close).
-        // The session is stored once and never replaced, so it is fetched once
-        // and held for the whole forwarding phase.
-        let rtc = loop {
-            if let Some(rtc) = entry.rtc() {
-                break rtc;
-            }
-            tokio::select! {
-                _ = rtc_ready.wait_for(|ready| *ready) => continue,
-                _ = closed.cancelled() => return,
-            }
-        };
-        // Forward access units until the daemon stops sending, the tunnel
-        // closes, or the peer connection dies.
-        loop {
-            tokio::select! {
-                frame = rx.recv() => {
-                    match frame {
-                        Some(h264) => {
-                            if let Err(e) = rtc.send_frame(h264).await {
-                                tracing::warn!(
-                                    "media pump: send_frame failed, stopping: {e}"
-                                );
-                                return;
-                            }
-                        }
-                        None => return, // daemon dropped its sender: session over
-                    }
+    let span = entry.span();
+    tokio::spawn(
+        async move {
+            let Some(mut rx) = entry.take_rx() else {
+                // No receiver attached: nothing to pump. In production the tunnel
+                // always attaches one before spawning; this only guards a misuse.
+                return;
+            };
+            let mut rtc_ready = entry.subscribe_rtc_ready();
+            let closed = entry.closed_token();
+            // Wait for signaling to store the RtcSession (or the tunnel to close).
+            // The session is stored once and never replaced, so it is fetched once
+            // and held for the whole forwarding phase.
+            let rtc = loop {
+                if let Some(rtc) = entry.rtc() {
+                    break rtc;
                 }
-                _ = closed.cancelled() => return,
+                tokio::select! {
+                    _ = rtc_ready.wait_for(|ready| *ready) => continue,
+                    _ = closed.cancelled() => return,
+                }
+            };
+            // Forward access units until the daemon stops sending, the tunnel
+            // closes, or the peer connection dies.
+            loop {
+                tokio::select! {
+                    frame = rx.recv() => {
+                        match frame {
+                            Some(h264) => {
+                                if let Err(e) = rtc.send_frame(h264).await {
+                                    tracing::warn!(
+                                        "media pump: send_frame failed, stopping: {e}"
+                                    );
+                                    return;
+                                }
+                            }
+                            None => return, // daemon dropped its sender: session over
+                        }
+                    }
+                    _ = closed.cancelled() => return,
+                }
             }
         }
-    })
+        .instrument(span),
+    )
 }

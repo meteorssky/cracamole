@@ -16,7 +16,7 @@ mod link;
 mod path;
 mod transfer;
 
-use guac_session::{FileError, FileRequest, Params};
+use guac_session::{FileError, FileRequest, FileTrace, Params};
 use russh::client;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, Semaphore};
 use tokio::time::timeout;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tokio_util::task::TaskTracker;
+use tracing::Instrument;
 
 /// Bytes per SFTP read or write; every server must accept this much.
 const CHUNK: usize = 32 * 1024;
@@ -107,8 +108,8 @@ struct Service<H: client::Handler> {
 
 impl<H: client::Handler + 'static> Service<H> {
     /// The SFTP session, unless the SSH session ends first.
-    async fn conn(&self) -> Result<Arc<link::Conn>, FileError> {
-        self.or_stop(self.link.get()).await
+    async fn conn(&self, trace: &FileTrace) -> Result<Arc<link::Conn>, FileError> {
+        self.or_stop(self.link.get(trace)).await
     }
 
     /// Give up on work that has no side effects on the server when the session ends.
@@ -128,7 +129,7 @@ impl Pending {
     /// Serve requests over `handle`, in a task that is not aborted with the caller.
     pub(crate) fn start<H: client::Handler + 'static>(self, handle: Arc<client::Handle<H>>) {
         let service = self.shutdown.service.clone();
-        service.spawn(self.run(handle));
+        service.spawn(self.run(handle).in_current_span());
     }
 
     async fn run<H: client::Handler + 'static>(self, handle: Arc<client::Handle<H>>) {
@@ -158,53 +159,79 @@ impl Pending {
                 continue;
             };
             let service = service.clone();
+            // Each request is logged in the requester's span for it.
             match request {
-                FileRequest::List { path, reply } => match browsing.clone().try_acquire_owned() {
-                    Ok(permit) => {
-                        tokio::spawn(async move {
-                            let result = browse::list(&service, path, &reply).await;
-                            drop(permit);
-                            let _ = reply.send(result);
-                        });
+                FileRequest::List { path, reply, trace } => {
+                    match browsing.clone().try_acquire_owned() {
+                        Ok(permit) => {
+                            let span = trace.span.clone();
+                            tokio::spawn(
+                                async move {
+                                    let result = browse::list(&service, path, &reply, &trace).await;
+                                    drop(permit);
+                                    let _ = reply.send(result);
+                                }
+                                .instrument(span),
+                            );
+                        }
+                        Err(_) => {
+                            trace.fail("queue", None);
+                            let _ = reply.send(Err(FileError::Busy));
+                        }
                     }
-                    Err(_) => {
-                        let _ = reply.send(Err(FileError::Busy));
+                }
+                FileRequest::Stat { path, reply, trace } => {
+                    match browsing.clone().try_acquire_owned() {
+                        Ok(permit) => {
+                            let span = trace.span.clone();
+                            tokio::spawn(
+                                async move {
+                                    let result = browse::stat(&service, path, &trace).await;
+                                    drop(permit);
+                                    let _ = reply.send(result);
+                                }
+                                .instrument(span),
+                            );
+                        }
+                        Err(_) => {
+                            trace.fail("queue", None);
+                            let _ = reply.send(Err(FileError::Busy));
+                        }
                     }
-                },
-                FileRequest::Stat { path, reply } => match browsing.clone().try_acquire_owned() {
-                    Ok(permit) => {
-                        tokio::spawn(async move {
-                            let result = browse::stat(&service, path).await;
-                            drop(permit);
-                            let _ = reply.send(result);
-                        });
+                }
+                FileRequest::Read { path, reply, trace } => {
+                    match transfers.clone().try_acquire_owned() {
+                        Ok(permit) => {
+                            let span = trace.span.clone();
+                            tracker.spawn(
+                                transfer::read(service, path, reply, permit, trace)
+                                    .instrument(span),
+                            );
+                        }
+                        Err(_) => {
+                            trace.fail("queue", None);
+                            let _ = reply.send(Err(FileError::Busy));
+                        }
                     }
-                    Err(_) => {
-                        let _ = reply.send(Err(FileError::Busy));
-                    }
-                },
-                FileRequest::Read { path, reply } => match transfers.clone().try_acquire_owned() {
-                    Ok(permit) => {
-                        tracker.spawn(transfer::read(service, path, reply, permit));
-                    }
-                    Err(_) => {
-                        let _ = reply.send(Err(FileError::Busy));
-                    }
-                },
+                }
                 FileRequest::Write {
                     path,
                     overwrite,
                     chunks,
                     reply,
+                    trace,
                 } => match transfers.clone().try_acquire_owned() {
                     Ok(permit) => {
-                        tracker.spawn(transfer::write(
-                            service, path, overwrite, chunks, reply, permit,
-                        ));
+                        let span = trace.span.clone();
+                        tracker.spawn(
+                            transfer::write(service, path, overwrite, chunks, reply, permit, trace)
+                                .instrument(span),
+                        );
                     }
                     Err(_) => {
-                        drop(chunks);
+                        trace.fail("queue", None);
                         let _ = reply.send(Err(FileError::Busy));
+                        drop(chunks);
                     }
                 },
             }

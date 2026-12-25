@@ -3,7 +3,7 @@
 use super::link::{Conn, POSIX_RENAME};
 use super::{path, Service, CHUNK, DOWNLOAD_QUEUE, IN_FLIGHT};
 use bytes::Bytes;
-use guac_session::{FileError, FileRead, FileReply, WriteChunk};
+use guac_session::{FileError, FileRead, FileReply, FileTrace, WriteChunk};
 use russh::client;
 use russh_sftp::client::error::Error;
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags, Packet, StatusCode};
@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::{mpsc, OwnedSemaphorePermit};
 use tokio::task::JoinHandle;
+use tracing::Instrument;
 
 type Chunks = mpsc::Sender<Result<Bytes, FileError>>;
 
@@ -26,28 +27,35 @@ struct Download {
 async fn open_download<H: client::Handler + 'static>(
     service: &Service<H>,
     path: &str,
+    trace: &FileTrace,
 ) -> Result<Download, FileError> {
     if !service.options.can_download {
+        trace.fail("policy", None);
         return Err(FileError::Forbidden);
     }
-    let path = path::validate(path)?;
-    let conn = service.conn().await?;
+    let path = path::validate(path).inspect_err(|_| trace.fail("path", None))?;
+    let conn = service.conn(trace).await?;
     // Checked before opening: opening a FIFO can hang the whole SFTP server.
     let attrs = conn.check(
+        trace,
+        "stat",
         service
             .or_stop(async { Ok(conn.raw.stat(path).await) })
             .await?,
     )?;
     if attrs.attrs.file_type() != FileType::File {
+        trace.fail("stat", None);
         return Err(FileError::Invalid);
     }
     let handle = conn.check(
+        trace,
+        "open",
         conn.raw
             .open(path, OpenFlags::READ, FileAttributes::empty())
             .await,
     )?;
     let handle = handle.handle;
-    let attrs = conn.check(conn.raw.fstat(handle.as_str()).await);
+    let attrs = conn.check(trace, "fstat", conn.raw.fstat(handle.as_str()).await);
     let size = attrs.and_then(|a| match (a.attrs.file_type(), a.attrs.size) {
         // Some servers omit the type here; `stat` already established it.
         (FileType::File, Some(size)) => Ok(size),
@@ -62,7 +70,8 @@ async fn open_download<H: client::Handler + 'static>(
             size,
         }),
         Err(e) => {
-            let _ = conn.check(conn.raw.close(handle).await);
+            trace.fail("fstat", None);
+            let _ = conn.check(trace, "close", conn.raw.close(handle).await);
             Err(e)
         }
     }
@@ -74,17 +83,21 @@ async fn read_exact(
     handle: String,
     offset: u64,
     len: usize,
+    trace: FileTrace,
 ) -> Result<Bytes, FileError> {
     let mut buf = Vec::new();
     while buf.len() < len {
         let want = len - buf.len();
         let data = conn.check(
+            &trace,
+            "read",
             conn.raw
                 .read(handle.as_str(), offset + buf.len() as u64, want as u32)
                 .await,
         );
         let data = data.map_err(|_| FileError::Failed)?.data;
         if data.is_empty() || data.len() > want {
+            trace.fail("read", Some("Short"));
             return Err(FileError::Failed);
         }
         if buf.is_empty() && data.len() == len {
@@ -100,18 +113,21 @@ async fn pump(
     stop: &tokio_util::sync::CancellationToken,
     file: &Download,
     out: &Chunks,
+    trace: &FileTrace,
 ) -> Result<(), FileError> {
     let mut next = 0;
     let mut flight: VecDeque<JoinHandle<Result<Bytes, FileError>>> = VecDeque::new();
     loop {
         while next < file.size && flight.len() < IN_FLIGHT {
             let len = (file.size - next).min(CHUNK as u64) as usize;
-            flight.push_back(tokio::spawn(read_exact(
+            let read = read_exact(
                 file.conn.clone(),
                 file.handle.clone(),
                 next,
                 len,
-            )));
+                trace.clone(),
+            );
+            flight.push_back(tokio::spawn(read.in_current_span()));
             next += len as u64;
         }
         let Some(read) = flight.pop_front() else {
@@ -140,8 +156,9 @@ pub(super) async fn read<H: client::Handler + 'static>(
     path: String,
     reply: FileReply<FileRead>,
     permit: OwnedSemaphorePermit,
+    trace: FileTrace,
 ) {
-    let file = match open_download(&service, &path).await {
+    let file = match open_download(&service, &path, &trace).await {
         Ok(file) => file,
         Err(e) => {
             drop(permit);
@@ -158,7 +175,7 @@ pub(super) async fn read<H: client::Handler + 'static>(
         chunks,
     };
     let result = match &spare {
-        Ok(_) if reply.send(Ok(opened)).is_ok() => pump(&service.stop, &file, &out).await,
+        Ok(_) if reply.send(Ok(opened)).is_ok() => pump(&service.stop, &file, &out, &trace).await,
         _ => Ok(()),
     };
     if let (Err(e), Ok(spare)) = (result, spare) {
@@ -166,7 +183,8 @@ pub(super) async fn read<H: client::Handler + 'static>(
         spare.send(Err(e));
     }
     if !service.stop.is_cancelled() {
-        let _ = file.conn.check(file.conn.raw.close(file.handle).await);
+        let closed = file.conn.raw.close(file.handle).await;
+        let _ = file.conn.check(&trace, "close", closed);
     }
     // Released before the end of data is visible to the requester.
     drop(permit);
@@ -175,10 +193,14 @@ pub(super) async fn read<H: client::Handler + 'static>(
 // ---- upload ----
 
 /// The attributes of the entry itself, `None` when there is none.
-async fn lookup(conn: &Conn, path: &str) -> Result<Option<FileAttributes>, FileError> {
+async fn lookup(
+    conn: &Conn,
+    trace: &FileTrace,
+    path: &str,
+) -> Result<Option<FileAttributes>, FileError> {
     match conn.raw.lstat(path).await {
         Err(Error::Status(s)) if s.status_code == StatusCode::NoSuchFile => Ok(None),
-        r => conn.check(r).map(|a| Some(a.attrs)),
+        r => conn.check(trace, "lstat", r).map(|a| Some(a.attrs)),
     }
 }
 
@@ -204,26 +226,31 @@ async fn destination(
     conn: &Conn,
     path: &str,
     overwrite: bool,
+    trace: &FileTrace,
 ) -> Result<(String, Option<u32>), FileError> {
-    let Some(mut attrs) = lookup(conn, path).await? else {
+    let Some(mut attrs) = lookup(conn, trace, path).await? else {
         return Ok((path.to_string(), None));
     };
     if !overwrite {
+        trace.fail("lstat", None);
         return Err(FileError::Exists);
     }
     let mut target = path.to_string();
     if attrs.file_type() == FileType::Symlink {
         // Replace what the link points to and leave the link alone.
-        let real = conn.check(conn.raw.realpath(path).await)?;
+        let real = conn.check(trace, "realpath", conn.raw.realpath(path).await)?;
         let real = real.files.into_iter().next().ok_or(FileError::Failed)?;
         // A lossily decoded path would name something else.
         if real.filename.contains('\u{FFFD}') {
             return Err(FileError::Invalid);
         }
         target = path::validate(&real.filename)?.to_string();
-        attrs = lookup(conn, &target).await?.ok_or(FileError::NotFound)?;
+        attrs = lookup(conn, trace, &target)
+            .await?
+            .ok_or(FileError::NotFound)?;
     }
     if attrs.file_type() != FileType::File {
+        trace.fail("lstat", None);
         return Err(FileError::Invalid);
     }
     Ok((target, attrs.permissions.map(|p| p & 0o7777)))
@@ -233,13 +260,17 @@ async fn open_upload<H: client::Handler + 'static>(
     service: &Service<H>,
     path: &str,
     overwrite: bool,
+    trace: &FileTrace,
 ) -> Result<Upload, FileError> {
     if !service.options.can_upload {
+        trace.fail("policy", None);
         return Err(FileError::Forbidden);
     }
-    path::split_file(path)?;
-    let conn = service.conn().await?;
-    let (target, mode) = service.or_stop(destination(&conn, path, overwrite)).await?;
+    path::split_file(path).inspect_err(|_| trace.fail("path", None))?;
+    let conn = service.conn(trace).await?;
+    let (target, mode) = service
+        .or_stop(destination(&conn, path, overwrite, trace))
+        .await?;
     let dir = path::split_file(&target)?.0.to_string();
     let part = temporary(&dir, "part");
     let mut attrs = FileAttributes::empty();
@@ -256,9 +287,10 @@ async fn open_upload<H: client::Handler + 'static>(
         .await;
     // A lost reply may hide a file that was created.
     if matches!(opened, Err(Error::Timeout)) {
-        let _ = conn.check(conn.raw.remove(part.as_str()).await);
+        trace.fail("open", Some("Timeout"));
+        let _ = conn.check(trace, "remove", conn.raw.remove(part.as_str()).await);
     }
-    let handle = conn.check(opened)?.handle;
+    let handle = conn.check(trace, "open", opened)?.handle;
     Ok(Upload {
         conn,
         target,
@@ -280,6 +312,7 @@ async fn settle(flight: &mut VecDeque<JoinHandle<Result<(), FileError>>>) -> Res
 async fn receive(
     upload: &Upload,
     chunks: &mut mpsc::Receiver<WriteChunk>,
+    trace: &FileTrace,
 ) -> Result<u64, FileError> {
     let mut offset = 0;
     let mut flight = VecDeque::new();
@@ -296,10 +329,12 @@ async fn receive(
                         (upload.conn.clone(), upload.handle.clone(), piece.to_vec());
                     let at = offset;
                     offset += piece.len() as u64;
-                    flight.push_back(tokio::spawn(async move {
+                    let trace = trace.clone();
+                    let write = async move {
                         let written = conn.raw.write(handle, at, piece).await;
-                        conn.check(written).map(drop)
-                    }));
+                        conn.check(&trace, "write", written).map(drop)
+                    };
+                    flight.push_back(tokio::spawn(write.in_current_span()));
                 }
             }
         }
@@ -310,12 +345,18 @@ async fn receive(
     Ok(offset)
 }
 
-async fn rename(conn: &Conn, from: &str, to: &str) -> Result<(), FileError> {
-    conn.check(conn.raw.rename(from, to).await).map(drop)
+async fn rename(conn: &Conn, trace: &FileTrace, from: &str, to: &str) -> Result<(), FileError> {
+    conn.check(trace, "rename", conn.raw.rename(from, to).await)
+        .map(drop)
 }
 
 /// Atomic replacement, an OpenSSH extension.
-async fn posix_rename(conn: &Conn, from: &str, to: &str) -> Result<(), FileError> {
+async fn posix_rename(
+    conn: &Conn,
+    trace: &FileTrace,
+    from: &str,
+    to: &str,
+) -> Result<(), FileError> {
     let mut data = Vec::new();
     for s in [from, to] {
         data.extend_from_slice(&(s.len() as u32).to_be_bytes());
@@ -330,11 +371,11 @@ async fn posix_rename(conn: &Conn, from: &str, to: &str) -> Result<(), FileError
             Packet::Status(s) => Err(Error::Status(s)),
             _ => Err(Error::UnexpectedPacket),
         });
-    conn.check(reply)
+    conn.check(trace, "rename", reply)
 }
 
 /// Give the finished temporary file its real name.
-async fn commit(upload: &Upload, overwrite: bool) -> Result<(), FileError> {
+async fn commit(upload: &Upload, overwrite: bool, trace: &FileTrace) -> Result<(), FileError> {
     let Upload {
         conn,
         target,
@@ -342,35 +383,42 @@ async fn commit(upload: &Upload, overwrite: bool) -> Result<(), FileError> {
         part,
         ..
     } = upload;
-    let existing = lookup(conn, target).await?;
+    let existing = lookup(conn, trace, target).await?;
     if !overwrite {
         if existing.is_some() {
+            trace.fail("commit", None);
             return Err(FileError::Exists);
         }
         // SFTP rename refuses an existing destination, closing the gap after the check.
-        return match rename(conn, part, target).await {
-            Err(_) if matches!(lookup(conn, target).await, Ok(Some(_))) => Err(FileError::Exists),
+        return match rename(conn, trace, part, target).await {
+            Err(_) if matches!(lookup(conn, trace, target).await, Ok(Some(_))) => {
+                Err(FileError::Exists)
+            }
             r => r,
         };
     }
     match existing {
-        None => rename(conn, part, target).await,
-        Some(a) if a.file_type() != FileType::File => Err(FileError::Invalid),
-        Some(_) if conn.posix_rename => posix_rename(conn, part, target).await,
+        None => rename(conn, trace, part, target).await,
+        Some(a) if a.file_type() != FileType::File => {
+            trace.fail("commit", None);
+            Err(FileError::Invalid)
+        }
+        Some(_) if conn.posix_rename => posix_rename(conn, trace, part, target).await,
         Some(_) => {
             let backup = temporary(dir, "bak");
-            if let Err(e) = rename(conn, target, &backup).await {
+            if let Err(e) = rename(conn, trace, target, &backup).await {
                 // A lost reply may hide a rename that happened.
-                let _ = rename(conn, &backup, target).await;
+                let _ = rename(conn, trace, &backup, target).await;
                 return Err(e);
             }
-            if let Err(e) = rename(conn, part, target).await {
-                if rename(conn, &backup, target).await.is_err() {
+            if let Err(e) = rename(conn, trace, part, target).await {
+                if rename(conn, trace, &backup, target).await.is_err() {
                     tracing::warn!("SFTP: the replaced file could only be kept as a backup");
                 }
                 return Err(e);
             }
-            if conn.check(conn.raw.remove(backup).await).is_err() {
+            let removed = conn.raw.remove(backup).await;
+            if conn.check(trace, "remove", removed).is_err() {
                 tracing::warn!("SFTP: unable to remove the backup of a replaced file");
             }
             Ok(())
@@ -378,15 +426,17 @@ async fn commit(upload: &Upload, overwrite: bool) -> Result<(), FileError> {
     }
 }
 
-async fn finish(upload: &Upload, overwrite: bool) -> Result<(), FileError> {
+async fn finish(upload: &Upload, overwrite: bool, trace: &FileTrace) -> Result<(), FileError> {
     let conn = &upload.conn;
     if let Some(mode) = upload.mode {
         let mut attrs = FileAttributes::empty();
         attrs.permissions = Some(mode);
-        conn.check(conn.raw.fsetstat(upload.handle.as_str(), attrs).await)?;
+        let set = conn.raw.fsetstat(upload.handle.as_str(), attrs).await;
+        conn.check(trace, "fsetstat", set)?;
     }
-    conn.check(conn.raw.close(upload.handle.as_str()).await)?;
-    commit(upload, overwrite).await
+    let closed = conn.raw.close(upload.handle.as_str()).await;
+    conn.check(trace, "close", closed)?;
+    commit(upload, overwrite, trace).await
 }
 
 pub(super) async fn write<H: client::Handler + 'static>(
@@ -396,14 +446,15 @@ pub(super) async fn write<H: client::Handler + 'static>(
     mut chunks: mpsc::Receiver<WriteChunk>,
     reply: FileReply<u64>,
     permit: OwnedSemaphorePermit,
+    trace: FileTrace,
 ) {
     let result = async {
-        let upload = open_upload(&service, &path, overwrite).await?;
-        let received = service.or_stop(receive(&upload, &mut chunks)).await;
+        let upload = open_upload(&service, &path, overwrite, &trace).await?;
+        let received = service.or_stop(receive(&upload, &mut chunks, &trace)).await;
         // Committing, once started, is not interrupted.
         let result = match received {
             Ok(written) if !service.stop.is_cancelled() => {
-                finish(&upload, overwrite).await.map(|()| written)
+                finish(&upload, overwrite, &trace).await.map(|()| written)
             }
             Ok(_) => Err(FileError::Cancelled),
             Err(e) => Err(e),
@@ -411,11 +462,10 @@ pub(super) async fn write<H: client::Handler + 'static>(
         if result.is_err() {
             // The handle may already be closed; both failures are then expected.
             let conn = &upload.conn;
-            let _ = conn.check(conn.raw.close(upload.handle.as_str()).await);
-            if conn
-                .check(conn.raw.remove(upload.part.as_str()).await)
-                .is_err()
-            {
+            let closed = conn.raw.close(upload.handle.as_str()).await;
+            let _ = conn.check(&trace, "close", closed);
+            let removed = conn.raw.remove(upload.part.as_str()).await;
+            if conn.check(&trace, "remove", removed).is_err() {
                 tracing::warn!("SFTP: unable to remove an unfinished upload");
             }
         }
@@ -425,7 +475,8 @@ pub(super) async fn write<H: client::Handler + 'static>(
     if let Err(e) = &result {
         tracing::debug!("SFTP upload ended: {e}");
     }
-    drop(chunks);
     drop(permit);
+    // The requester reads the reason as soon as it sees the chunks refused: answer first.
     let _ = reply.send(result);
+    drop(chunks);
 }

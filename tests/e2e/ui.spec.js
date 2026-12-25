@@ -60,6 +60,52 @@ test('ui: logs dialog is accessible and returns focus when dismissed', async ({ 
   await expect(button).toBeFocused();
 });
 
+test('ui: a log message has the full width below its identity, without sideways scrolling', async ({ page }) => {
+  const entry = (level, message, extra = {}) => ({
+    timestamp: '2026-12-25T06:09:08.326Z', level, target: 'cracamole_web::files', message,
+    raw: `${level} ${extra.session ? `sid=${extra.session} ` : ''}${message}`, ...extra,
+  });
+  const identity = { connection: '149f54fc-a9e5-418c-82b2-04265b7d2bd2', session: '1b8adc1a', transfer: 8 };
+  const logs = [
+    entry('INFO', 'web login succeeded from 127.0.0.1'),
+    entry('INFO', 'upload started: bytes=3145728 overwrite=false', identity),
+    entry('WARNING', 'session aborted: Unable to connect to "127.0.0.1:1": No connection could be made '
+      + 'because the target machine actively refused it. (os error 10061) status=520', identity),
+    entry('ERROR', 'x'.repeat(400), { ...identity, session: '0313ba11' }),
+  ];
+  await page.route('**/api/logs*', route => route.fulfill({ json: { logs } }));
+  await login(page);
+  await menuClick(page, '#open-logs');
+  const dialog = page.getByRole('dialog', { name: '系統日誌' });
+  const region = dialog.getByRole('region', { name: '日誌內容' });
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 800 });
+    await dialog.getByRole('searchbox').fill('');
+    await expect(dialog.locator('.log-entry')).toHaveCount(logs.length);
+    const layout = await region.evaluate(node => ({
+      overflow: node.scrollWidth - node.clientWidth,
+      entries: [...node.querySelectorAll('.log-entry')].map(row => {
+        const box = selector => row.querySelector(selector).getBoundingClientRect();
+        return {
+          row: row.getBoundingClientRect().width,
+          message: box('.log-entry__message').width,
+          below: box('.log-entry__message').top - box('.log-entry__time').bottom,
+          identityLines: Math.round(box('.log-entry__id').height
+            / parseFloat(getComputedStyle(row).lineHeight)),
+        };
+      }),
+    }));
+    expect(layout.overflow, `sideways overflow at ${width}`).toBeLessThanOrEqual(0);
+    for (const item of layout.entries) {
+      expect(item.message, `message width at ${width}`).toBeGreaterThanOrEqual(item.row - 1);
+      expect(item.below, `message on its own line at ${width}`).toBeGreaterThanOrEqual(-1);
+      expect(item.identityLines, `identity lines at ${width}`).toBeLessThanOrEqual(1);
+    }
+    await dialog.getByRole('searchbox').fill('sid=1b8adc1a');
+    await expect(dialog.locator('.log-entry')).toHaveCount(2);
+  }
+});
+
 test('ui: login rejects empty and wrong credentials, and the password can be revealed', async ({ page }) => {
   await page.goto('./');
   const form = page.locator('#login-form');

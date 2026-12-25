@@ -198,6 +198,7 @@ async fn file_requests_reach_the_plugin_through_serve_streams() {
     let links = SessionLinks {
         media: None,
         files: Some(files_rx),
+        ..Default::default()
     };
     streams_tx
         .send((daemon_side, "web-test".to_string(), links))
@@ -208,7 +209,12 @@ async fn file_requests_reach_the_plugin_through_serve_streams() {
 
     let (reply, answer) = tokio::sync::oneshot::channel();
     let path = "/a".to_string();
-    files.send(FileRequest::Stat { path, reply }).await.unwrap();
+    let request = FileRequest::Stat {
+        path,
+        reply,
+        trace: Default::default(),
+    };
+    files.send(request).await.unwrap();
     let answer = tokio::time::timeout(Duration::from_secs(5), answer).await;
     assert_eq!(answer.unwrap().unwrap(), Err(FileError::NotFound));
 

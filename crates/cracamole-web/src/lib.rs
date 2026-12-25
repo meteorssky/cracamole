@@ -26,7 +26,7 @@ pub use files::{parse_max_file_bytes, DEFAULT_MAX_FILE_BYTES};
 pub use proxy::parse_trusted_proxies;
 
 use axum::{
-    extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, State},
+    extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, MatchedPath, Path, State},
     http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -147,13 +147,23 @@ pub struct ApiError {
     status: StatusCode,
     message: &'static str,
     field: Option<&'static str>,
+    /// The failure is already in the log; see [`log_failures`].
+    logged: bool,
 }
+/// Response extension of an [`ApiError`] that was logged where it happened.
+#[derive(Clone, Copy)]
+struct Logged;
 impl ApiError {
+    fn logged(mut self) -> Self {
+        self.logged = true;
+        self
+    }
     fn new(status: StatusCode, message: &'static str) -> Self {
         Self {
             status,
             message,
             field: None,
+            logged: false,
         }
     }
 }
@@ -163,6 +173,7 @@ impl From<store::Invalid> for ApiError {
             status: StatusCode::BAD_REQUEST,
             message: invalid.message,
             field: Some(invalid.field),
+            logged: false,
         }
     }
 }
@@ -184,8 +195,37 @@ impl IntoResponse for ApiError {
             Some(field) => json!({"error":self.message,"field":field}),
             None => json!({"error":self.message}),
         };
-        (self.status, Json(body)).into_response()
+        let mut response = (self.status, Json(body)).into_response();
+        if self.logged {
+            response.extensions_mut().insert(Logged);
+        }
+        response
     }
+}
+
+/// Every server error has a log line, and so has this service's own 403 or 413, to tell them
+/// from one made by something in between. The route is logged as its pattern: the path itself
+/// can hold a download ticket or an upload id.
+async fn log_failures(request: axum::extract::Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str().to_owned());
+    let response = next.run(request).await;
+    let status = response.status();
+    if response.extensions().get::<Logged>().is_none() {
+        let route = route.as_deref().unwrap_or("-");
+        if status.is_server_error() {
+            tracing::warn!("HTTP {} from {method} {route}", status.as_u16());
+        } else if matches!(
+            status,
+            StatusCode::FORBIDDEN | StatusCode::PAYLOAD_TOO_LARGE
+        ) {
+            tracing::info!("HTTP {} from {method} {route}", status.as_u16());
+        }
+    }
+    response
 }
 fn storage_error(error: std::io::Error) -> ApiError {
     // `Store::save` reports a rejected key reference this way.
@@ -198,11 +238,12 @@ fn storage_error(error: std::io::Error) -> ApiError {
                 status: StatusCode::BAD_REQUEST,
                 message: invalid.message,
                 field: Some(invalid.field),
+                logged: false,
             };
         }
     }
     tracing::error!("connection storage failed: {error}");
-    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "無法保存連線設定")
+    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "無法保存連線設定").logged()
 }
 
 pub async fn router(config: WebConfig) -> Result<Router, String> {
@@ -217,7 +258,7 @@ pub async fn router(config: WebConfig) -> Result<Router, String> {
         key_writes: tokio::sync::Mutex::new(()),
         key_parses: Arc::new(Semaphore::new(keys::MAX_CONCURRENT_KEY_PARSES)),
         backend: config.backend,
-        tunnels: Arc::new(Semaphore::new(32)),
+        tunnels: Arc::new(Semaphore::new(tunnel::MAX_TUNNELS)),
         probes: Arc::new(Semaphore::new(4)),
         imports: Arc::new(Semaphore::new(MAX_CONCURRENT_IMPORTS)),
         trusted_proxies: config.trusted_proxies,
@@ -263,6 +304,7 @@ pub async fn router(config: WebConfig) -> Result<Router, String> {
         .merge(files::routes())
         .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn(log_failures))
         .with_state(app))
 }
 
@@ -357,7 +399,9 @@ async fn login(
 }
 async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, ApiError> {
     auth::same_origin(&headers)?;
-    app.auth.logout(&headers).await;
+    if app.auth.logout(&headers).await {
+        tracing::info!("web logout");
+    }
     Ok((
         [(
             header::SET_COOKIE,
@@ -529,12 +573,14 @@ async fn update(
     Json(draft): Json<store::Draft>,
 ) -> Result<Json<store::PublicConnection>, ApiError> {
     store::validate(&draft)?;
-    app.store
+    let connection = app
+        .store
         .save(Some(&id), draft)
         .await
         .map_err(storage_error)?
-        .map(Json)
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "找不到連線"))
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "找不到連線"))?;
+    tracing::info!("connection updated: {}", connection.id);
+    Ok(Json(connection))
 }
 async fn remove(
     State(app): State<Arc<App>>,

@@ -91,12 +91,14 @@ struct SessionHandler {
     gathered: watch::Sender<bool>,
     connection_state: watch::Sender<RTCPeerConnectionState>,
     ice_candidates: broadcast::Sender<RTCIceCandidateInit>,
+    /// The callbacks run on the library's own tasks.
+    span: tracing::Span,
 }
 
 #[async_trait]
 impl PeerConnectionEventHandler for SessionHandler {
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
-        tracing::info!("webrtc ICE gathering state: {state}");
+        tracing::info!(parent: &self.span, "webrtc ICE gathering state: {state}");
         if state == RTCIceGatheringState::Complete {
             // watch::send stores the value unconditionally; a completion that
             // lands before `answer` starts waiting is still observed.
@@ -105,7 +107,7 @@ impl PeerConnectionEventHandler for SessionHandler {
     }
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
-        tracing::info!("webrtc connection state: {state}");
+        tracing::info!(parent: &self.span, "webrtc connection state: {state}");
         let _ = self.connection_state.send(state);
     }
 
@@ -177,6 +179,7 @@ impl RtcSession {
             gathered: gathered_tx,
             connection_state: connection_state_tx,
             ice_candidates: ice_candidate_tx.clone(),
+            span: tracing::Span::current(),
         });
 
         let runtime = default_runtime()

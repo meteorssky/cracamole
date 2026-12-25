@@ -184,7 +184,7 @@ location / {
 | `CRACAMOLE_TURN_USER` | 否 | 空 | TURN 帳號（設定 `CRACAMOLE_TURN_URL` 時必填） |
 | `CRACAMOLE_TURN_CRED` | 否 | 空 | TURN 密碼（設定 `CRACAMOLE_TURN_URL` 時必填；只進 webrtc-rs ICE 設定，不寫入日誌、URL 或 Git） |
 | `CRACAMOLE_MAX_FILE_BYTES` | 否 | `2147483648`（2 GiB） | SSH 檔案傳輸的單檔上限（bytes，上傳與下載皆適用）。空字串視為未設定；0、負數或帶單位字尾時服務拒絕啟動 |
-| `LOG_LEVEL` | 否 | `info` | `error`／`warn`／`info`／`debug`／`trace` |
+| `LOG_LEVEL` | 否 | `info` | `error`／`warning`／`info`／`debug`／`trace`。空字串視為未設定；其他值服務拒絕啟動。見「除錯與日誌」 |
 
 WebRTC 媒體路徑（RDP／VNC 的 H.264）預設停用，設 `CRACAMOLE_WEBRTC=1` 啟用；啟用後 ICE host candidate 是伺服器位址；經只轉送 TCP/HTTPS 的 reverse proxy（NPM）從網際網路連線時，瀏覽器到不了該 candidate，需要 `CRACAMOLE_TURN_*` 設定的 TURN 中繼才能穿透。另一項限制：頁面須為 secure context——Chrome 對純 `http://`（非 localhost）頁面會把 host candidate 混淆成 mDNS `*.local` 名稱，webrtc-rs 無法解析 `.local`，ICE 會飢餓并燒完 8 秒預算後回退古典路徑；WebRTC 要生效，UI 須以 HTTPS（或 localhost）提供，過渡期可用瀏覽器旗標 `--disable-features=WebRtcHideLocalIpsWithMdns`（LAN 實測：旗標下立即出畫面）。內附的 `coturn` 服務預設不啟動；要使用時在 `.env` 設定 `COMPOSE_PROFILES=turn` 與上述 `CRACAMOLE_TURN_*`，帳密未設定時它會拒絕啟動。TURN 帳密有值而 URL 為空時只會記警告（TURN 停用）；URL 有值而帳密不全、或 URL 缺少 `turn:`／`turns:` scheme 時啟動失敗並指出變數名稱。
 
@@ -264,6 +264,70 @@ SSH 連線可在瀏覽器上傳與下載檔案，**預設關閉**。走同一條
 - SSH 連線中斷或服務行程被強制結束時，遠端可能殘留 `.cracamole-*.part`（或 `.bak`），需自行刪除。
 - 非 UTF-8 檔名會顯示但無法操作。
 - 目前沒有更名、刪除與新增資料夾；RDP／VNC 檔案交換尚未支援。
+
+## 除錯與日誌
+
+### 在哪裡看
+
+- **網頁「系統日誌」**：記憶體中最近 1,000 筆，服務重啟即清空。可用訊息、模組或識別（`conn=…`、`sid=…`、`transfer=…`）搜尋；「複製全部」包含時間、等級、模組與識別。
+- **容器輸出**：`docker compose -p cracamole logs -f cracamole`。`docker/compose.yml` 使用 `json-file` 輪替，單檔 10 MB、最多 5 份，超過即刪除最舊者；容器重建時一併清除。需要長期保存請另行收集。
+- 本機執行時寫到 stderr。
+
+### 開啟 debug
+
+在 `.env` 設定 `LOG_LEVEL=debug`（或 `trace`）後重新建立服務（`docker compose … up -d`）。`debug`／`trace` **只套用本專案的模組**；第三方套件固定只記 `warning` 以上（`LOG_LEVEL=error` 時只記 `error`），且不提供開啟方式，因為它們的除錯輸出可能帶出連線機密。因此 `info` 等級下不再出現第三方套件的 `info` 訊息。查完問題請改回 `info`。
+
+### 一行的格式
+
+```
+2026-12-25T06:07:04.920Z INFO    cracamole_web::files [conn=ae7a78c1-d612-452f-aacd-60976dafbb8d sid=60838dbd transfer=2] upload completed: bytes=12582917 duration_ms=6571 average_kib_s=1870
+```
+
+| 欄位 | 說明 |
+|---|---|
+| 時間 | UTC，毫秒 |
+| 等級 | `ERROR`、`WARNING`、`INFO`、`DEBUG`、`TRACE` |
+| 模組 | 寫出這行的程式模組（tracing target） |
+| `conn=` | 連線庫中已保存的連線 id |
+| `sid=` | 這一次工作階段的 8 字短碼（不是授權憑證）；重新連線會換新的 |
+| `transfer=` | 一次檔案傳輸的流水編號，與 upload id、ticket 無關 |
+| `[-]` | 不屬於任何連線（啟動、登入等） |
+| 訊息 | 換行與控制字元一律跳脫（例如 `\n`），一筆紀錄只佔一行 |
+
+獨立的 `guacd` 執行檔維持 C 版格式（`guacd[pid]: LEVEL:\t訊息`），沒有時間與識別欄位。
+
+### 追一條連線
+
+先找 `web tunnel opened:` 那一行取得 `conn=` 與 `sid=`，再用 `sid=` 過濾：網頁服務、工作階段層、協定外掛（SSH／Telnet／RDP／VNC）與 SFTP 的紀錄都帶同一組識別。結束原因在 `web tunnel closed: … reason=`（`browser-disconnect`、`browser-closed`、`session-ended`、`logout`、`login-expired`、`shutdown`）。
+
+```sh
+docker compose -p cracamole logs cracamole | grep 'sid=60838dbd'
+```
+
+### 檔案傳輸
+
+- `upload started`／`completed`（大小、耗時、平均速度）、`download started`／`completed`。
+- `… aborted: reason=`：`user-cancelled`、`client-cancelled`（瀏覽器中斷下載）、`browser-gave-up`（上傳失敗後頁面的清理）、`session-ended`、`logout`、`login-expired`、`idle`、`shutdown`。
+- `… failed: step=… error=… sftp=…`（`WARNING`）：停在哪一步（例如 `open-channel`、`subsystem`、`init`、`stat`、`open`、`read`、`write`、`rename`、`forward`）、錯誤類別與 SFTP 狀態碼名稱。
+- `… rejected:`（`INFO`）：同名、權限不足、找不到等可預期的結果。
+
+**被公司代理或 WAF 擋下時**，請求到不了本服務，只能靠瀏覽器回報。`source=other` 表示回應不是本服務產生的，`source=service` 是本服務回的，`source=none`（`status=0`）是網路中斷或逾時：
+
+```
+… INFO    cracamole_web::files [conn=… sid=6b1d6a1b transfer=8] upload started: bytes=3145728 overwrite=false
+… INFO    cracamole_web::diag [conn=… sid=6b1d6a1b] browser upload report: upload-shrunk stage=chunk status=413 source=other transfer=8 chunk_bytes=1048576 next_chunk_bytes=524288
+…（每次減半一行，直到 64 KiB）
+… WARNING cracamole_web::diag [conn=… sid=6b1d6a1b] browser upload report: upload-failed stage=chunk status=413 source=other transfer=8 sent_bytes=0 file_bytes=3145728
+… INFO    cracamole_web::files [conn=… sid=6b1d6a1b transfer=8] upload aborted: reason=browser-gave-up bytes=0/3145728 duration_ms=207
+```
+
+瀏覽器回報走該工作階段的 tunnel，只接受固定字詞與數字，每條連線每分鐘最多記 30 筆。tunnel 本身已中斷時回報會遺失；下載被中間設備擋下時沒有瀏覽器回報。
+
+### 刻意不記錄
+
+密碼、私鑰、密語、cookie、下載 ticket、upload id、檔名、路徑、檔案內容、遠端回傳的錯誤訊息文字（可能含路徑），以及瀏覽器送來的任意文字。程式發生 panic 時，日誌只記位置（`panic at 檔案:行:欄`）；panic 訊息可能含資料，只由 Rust 預設行為寫到 stderr（可能多行、未跳脫），不進網頁日誌。分享日誌前仍請檢查：其中包含主機位址、帳號等連線資訊。
+
+啟動時會記一行版本與生效設定（監聽位址、log 等級、WebRTC、單檔上限、是否設定受信任代理）；`LOG_LEVEL` 為 `warning`／`error` 時看不到這行。
 
 ## 安全邊界
 

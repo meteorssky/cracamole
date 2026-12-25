@@ -8,13 +8,25 @@ let timer = null;
 let rawLogs = [];
 let autoScroll = true;
 
+// The identity of an entry as shown; the whole connection id is in its tooltip and in `raw`.
+function identityOf(entry) {
+  const parts = [];
+  if (entry.connection) parts.push('conn=' + entry.connection.slice(0, 8));
+  if (entry.session) parts.push('sid=' + entry.session);
+  if (entry.transfer) parts.push('transfer=' + entry.transfer);
+  return parts.join(' ');
+}
+
 function formatTime(isoString) {
   if (!isoString) return '';
   try {
     const d = new Date(isoString);
     if (isNaN(d.getTime())) return isoString;
-    return d.toLocaleTimeString('zh-TW', {
+    return d.toLocaleString('zh-TW', {
       hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
@@ -33,10 +45,9 @@ function matchesFilter(entry, query, minLevel) {
   }
   if (query) {
     const q = query.toLowerCase();
-    const hitMsg = entry.message?.toLowerCase().includes(q);
-    const hitTarget = entry.target?.toLowerCase().includes(q);
-    const hitLevel = entry.level?.toLowerCase().includes(q);
-    if (!hitMsg && !hitTarget && !hitLevel) return false;
+    // `raw` has the level, the module, the identity (`conn=…`, `sid=…`) and the message.
+    const fields = [entry.raw, entry.message, entry.target, entry.level, identityOf(entry)];
+    if (!fields.some(field => field?.toLowerCase().includes(q))) return false;
   }
   return true;
 }
@@ -63,6 +74,7 @@ function renderLogs() {
         el('span', { class: 'log-entry__time' }, formatTime(entry.timestamp)),
         el('span', { class: 'log-entry__badge' }, entry.level),
         el('span', { class: 'log-entry__target' }, entry.target || ''),
+        el('span', { class: 'log-entry__id', title: entry.connection || '' }, identityOf(entry)),
         el('span', { class: 'log-entry__message' }, entry.message || '')
       );
       list.appendChild(item);

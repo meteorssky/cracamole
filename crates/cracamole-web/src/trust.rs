@@ -132,7 +132,7 @@ impl Probe {
                 Err(_) => Err(ApiError::new(StatusCode::GATEWAY_TIMEOUT, "主機身分探測逾時，請確認主機與連接埠")),
                 Ok(Err(error)) => {
                     tracing::warn!("server identity probe failed: {error}");
-                    Err(ApiError::new(if error.status() == Status::UpstreamTimeout { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY }, "無法取得主機身分，請確認服務與設定"))
+                    Err(ApiError::new(if error.status() == Status::UpstreamTimeout { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY }, "無法取得主機身分，請確認服務與設定").logged())
                 }
                 Ok(Ok(info)) => Ok(info),
             }

@@ -5,6 +5,9 @@
 //! `{sid}` 不是授權憑證，每個請求仍須登入。
 //!
 //! 任何日誌都不得包含檔案內容、遠端路徑、檔名、ticket 或 upload id。
+//!
+//! 每次傳輸有一個本行程遞增的編號（與 ticket、upload id 無關），寫在日誌的識別欄。
+//! 一次失敗只記一行：外掛把失敗的步驟留在 [`FileTrace`]，由這裡寫出。
 
 use crate::{ApiError, App, AuthorizedSameOrigin};
 use axum::{
@@ -17,7 +20,9 @@ use axum::{
 };
 use bytes::{Bytes, BytesMut};
 use futures_util::StreamExt;
-use guac_session::{FileEntry, FileError, FileKind, FileRead, FileReply, FileRequest, WriteChunk};
+use guac_session::{
+    FileEntry, FileError, FileKind, FileRead, FileReply, FileRequest, FileTrace, WriteChunk,
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -33,6 +38,7 @@ use tokio::{
     time::{sleep_until, timeout, timeout_at, Instant},
 };
 use tokio_util::sync::CancellationToken;
+use tracing::{Instrument, Span};
 
 /// 單檔上限的預設值（`CRACAMOLE_MAX_FILE_BYTES`）。
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -115,6 +121,104 @@ enum Failure {
     Ended,
 }
 
+impl Failure {
+    /// The error class in the log.
+    fn class(self) -> &'static str {
+        match self {
+            Self::File(FileError::NotFound) => "not-found",
+            Self::File(FileError::Forbidden) => "forbidden",
+            Self::File(FileError::Exists) => "exists",
+            Self::File(FileError::TooLarge) => "too-large",
+            Self::File(FileError::Invalid) => "invalid",
+            Self::File(FileError::Busy) => "busy",
+            Self::File(FileError::Unavailable) => "unavailable",
+            Self::File(FileError::Cancelled) => "cancelled",
+            Self::File(FileError::Failed) => "failed",
+            Self::Closed => "closed",
+            Self::Timeout => "timeout",
+            Self::Ended => "ended",
+        }
+    }
+
+    /// Something a user can run into in normal use; not worth a warning.
+    fn expected(self) -> bool {
+        !matches!(
+            self,
+            Self::File(FileError::Unavailable | FileError::Failed) | Self::Timeout
+        )
+    }
+}
+
+/// One line about a failed operation: the step, the class and the SFTP status name.
+fn report(
+    span: &Span,
+    operation: &'static str,
+    failure: Failure,
+    trace: Option<&FileTrace>,
+    step: &'static str,
+) {
+    let note = trace.and_then(FileTrace::failure);
+    let step = note.map_or(step, |note| note.step);
+    let sftp = note.and_then(|note| note.status).unwrap_or("-");
+    let error = failure.class();
+    if failure.expected() {
+        tracing::info!(parent: span, "{operation} rejected: step={step} error={error} sftp={sftp}");
+    } else {
+        tracing::warn!(parent: span, "{operation} failed: step={step} error={error} sftp={sftp}");
+    }
+}
+
+/// [`report`] and the response for it.
+fn failed(
+    span: &Span,
+    operation: &'static str,
+    failure: Failure,
+    trace: Option<&FileTrace>,
+    step: &'static str,
+) -> ApiError {
+    report(span, operation, failure, trace, step);
+    ApiError::from(failure).logged()
+}
+
+/// 一次傳輸在日誌裡的身分。
+#[derive(Clone)]
+struct Transfer {
+    number: u64,
+    span: Span,
+    started: Instant,
+}
+
+impl Transfer {
+    fn new(number: u64, session: &Span) -> Self {
+        Self {
+            number,
+            span: tracing::error_span!(parent: session, "transfer", transfer = number),
+            started: Instant::now(),
+        }
+    }
+
+    fn trace(&self) -> FileTrace {
+        FileTrace::new(self.span.clone())
+    }
+
+    fn completed(&self, operation: &'static str, bytes: u64) {
+        let millis = self.started.elapsed().as_millis();
+        let rate = u128::from(bytes) * 1000 / millis.max(1) / 1024;
+        tracing::info!(
+            parent: &self.span,
+            "{operation} completed: bytes={bytes} duration_ms={millis} average_kib_s={rate}"
+        );
+    }
+
+    fn aborted(&self, operation: &'static str, reason: &'static str, bytes: u64, size: u64) {
+        let millis = self.started.elapsed().as_millis();
+        tracing::info!(
+            parent: &self.span,
+            "{operation} aborted: reason={reason} bytes={bytes}/{size} duration_ms={millis}"
+        );
+    }
+}
+
 impl From<Failure> for ApiError {
     fn from(failure: Failure) -> Self {
         let (status, message) = match failure {
@@ -190,6 +294,21 @@ impl Scope {
         }
     }
 
+    /// Why the scope ended, for the log.
+    fn reason(&self) -> &'static str {
+        if self.shutdown.is_cancelled() {
+            "shutdown"
+        } else if Instant::now() >= self.expires {
+            "login-expired"
+        } else if self.logins.iter().any(CancellationToken::is_cancelled) {
+            "logout"
+        } else if self.tunnel.is_cancelled() {
+            "session-ended"
+        } else {
+            "cancelled"
+        }
+    }
+
     fn is_ended(&self) -> bool {
         self.tunnel.is_cancelled()
             || self.logins.iter().any(CancellationToken::is_cancelled)
@@ -204,6 +323,8 @@ struct FileSession {
     cancel: CancellationToken,
     login: Login,
     transfers: Arc<Semaphore>,
+    /// The tunnel's span.
+    span: Span,
 }
 
 impl FileSession {
@@ -248,6 +369,9 @@ struct Open {
 }
 
 struct Upload {
+    log: Transfer,
+    /// Where the plugin says what step of the write failed.
+    trace: FileTrace,
     sid: String,
     size: u64,
     scope: Scope,
@@ -276,26 +400,47 @@ impl Upload {
         *self.result.borrow()
     }
 
-    /// 記下第一個結果並釋放傳輸名額。
-    fn finish(&self, outcome: Result<u64, Failure>) {
-        self.result.send_if_modified(|result| {
+    /// 記下第一個結果並釋放傳輸名額。`detail` 是失敗的步驟，或中止的原因。
+    fn finish(&self, outcome: Result<u64, Failure>, detail: &'static str) {
+        let first = self.result.send_if_modified(|result| {
             let first = result.is_none();
             if first {
                 *result = Some(outcome);
             }
             first
         });
+        if first {
+            match outcome {
+                Ok(bytes) => self.log.completed("upload", bytes),
+                Err(Failure::Ended | Failure::File(FileError::Cancelled)) => {
+                    self.log
+                        .aborted("upload", detail, self.received(), self.size)
+                }
+                Err(failure) => {
+                    report(&self.log.span, "upload", failure, Some(&self.trace), detail)
+                }
+            }
+        }
         locked(&self.permit).take();
         self.finished.cancel();
     }
 
     /// 放棄：丟棄通道（沒有 `Finish`），外掛據此清除暫存檔。
-    async fn discard(&self) {
+    async fn discard(&self, reason: &'static str) {
         self.abort.cancel();
-        let open = self.open.lock().await.take();
+        let mut open = self.open.lock().await.take();
         // 提交中的結果由提交工作記錄。
         if !self.committing.load(Ordering::SeqCst) {
-            self.finish(Err(Failure::Ended));
+            // 外掛可能早已放棄；那時結果是它的錯誤，不是這次中止。
+            let gave_up = open
+                .as_mut()
+                .and_then(|open| open.reply.try_recv().ok())
+                .and_then(Result::err)
+                .filter(|error| *error != FileError::Cancelled);
+            match gave_up {
+                Some(error) => self.finish(Err(Failure::File(error)), "write"),
+                None => self.finish(Err(Failure::Ended), reason),
+            }
         }
         drop(open);
     }
@@ -316,6 +461,7 @@ impl Upload {
 }
 
 struct Ticket {
+    number: u64,
     sid: String,
     path: String,
     login: Login,
@@ -325,6 +471,8 @@ struct Ticket {
 /// 本行程的檔案工作階段、上傳與下載 ticket。
 pub(crate) struct Files {
     max_bytes: u64,
+    /// 傳輸編號；只供日誌串起同一次傳輸。
+    transfers: AtomicU64,
     sessions: Mutex<HashMap<String, Arc<FileSession>>>,
     uploads: Mutex<HashMap<String, Arc<Upload>>>,
     tickets: Mutex<HashMap<String, Ticket>>,
@@ -356,10 +504,15 @@ impl Files {
     pub(crate) fn new(max_bytes: u64) -> Arc<Self> {
         Arc::new(Self {
             max_bytes,
+            transfers: AtomicU64::new(0),
             sessions: Mutex::default(),
             uploads: Mutex::default(),
             tickets: Mutex::default(),
         })
+    }
+
+    fn next_transfer(&self) -> u64 {
+        self.transfers.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     pub(crate) fn register(
@@ -368,12 +521,14 @@ impl Files {
         requests: mpsc::Sender<FileRequest>,
         login: CancellationToken,
         expires: std::time::Instant,
+        span: Span,
     ) -> Registration {
         let session = Arc::new(FileSession {
             requests,
             cancel: CancellationToken::new(),
             login: Login::new(login, expires),
             transfers: Arc::new(Semaphore::new(SESSION_TRANSFERS)),
+            span,
         });
         locked(&self.sessions).insert(sid.to_owned(), session.clone());
         Registration {
@@ -403,7 +558,13 @@ impl Files {
             return Err(ended());
         }
         if session.requests.is_closed() {
-            return Err(Failure::Closed.into());
+            return Err(failed(
+                &session.span,
+                "file request",
+                Failure::Closed,
+                None,
+                "channel",
+            ));
         }
         Ok((session, scope))
     }
@@ -444,12 +605,13 @@ impl Files {
 async fn supervise(files: Arc<Files>, id: String, upload: Arc<Upload>) {
     let scope = upload.scope.clone();
     let mut deadline = upload.deadline();
-    let completed = loop {
+    // `None`：已有結果；否則是放棄的原因。
+    let stopped = loop {
         tokio::select! {
             biased;
-            _ = upload.finished.cancelled() => break true,
-            _ = upload.abort.cancelled() => break false,
-            _ = scope.ended() => break false,
+            _ = upload.finished.cancelled() => break None,
+            _ = upload.abort.cancelled() => break Some("user-cancelled"),
+            _ = scope.ended() => break Some(scope.reason()),
             _ = sleep_until(deadline) => {
                 if upload.committing.load(Ordering::SeqCst) {
                     deadline = Instant::now() + IDLE_TIMEOUT;
@@ -460,21 +622,19 @@ async fn supervise(files: Arc<Files>, id: String, upload: Arc<Upload>) {
                 } else {
                     deadline = upload.deadline();
                     if Instant::now() >= deadline {
-                        tracing::info!("idle upload aborted");
-                        break false;
+                        break Some("idle");
                     }
                 }
             }
         }
     };
-    if completed && !upload.abort.is_cancelled() {
-        tokio::select! {
+    match stopped {
+        None if !upload.abort.is_cancelled() => tokio::select! {
             _ = tokio::time::sleep(RESULT_TTL) => {}
             _ = upload.abort.cancelled() => {}
             _ = scope.ended() => {}
-        }
-    } else {
-        upload.discard().await;
+        },
+        stopped => upload.discard(stopped.unwrap_or("user-cancelled")).await,
     }
     locked(&files.uploads).remove(&id);
 }
@@ -528,12 +688,15 @@ async fn list(
     }
     let login = Login::new(auth.cancel, auth.expires);
     let (session, scope) = app.files.usable(&sid, &login, &app.shutdown)?;
+    let trace = FileTrace::new(session.span.clone());
     let listing = session
         .request(&scope, |reply| FileRequest::List {
             path: request.path,
             reply,
+            trace: trace.clone(),
         })
-        .await?;
+        .await
+        .map_err(|failure| failed(&session.span, "list", failure, Some(&trace), "list"))?;
     let entries: Vec<_> = listing.entries.into_iter().map(entry_json).collect();
     Ok(Json(json!({
         "path": listing.path,
@@ -574,15 +737,36 @@ async fn ticket(
     valid_path(&request.path)?;
     let login = Login::new(auth.cancel, auth.expires);
     let (session, scope) = app.files.usable(&sid, &login, &app.shutdown)?;
+    let log = Transfer::new(app.files.next_transfer(), &session.span);
+    let trace = log.trace();
     let path = request.path.clone();
     let entry = session
-        .request(&scope, |reply| FileRequest::Stat { path, reply })
-        .await?;
+        .request(&scope, |reply| FileRequest::Stat {
+            path,
+            reply,
+            trace: trace.clone(),
+        })
+        .await
+        .map_err(|failure| failed(&log.span, "download", failure, Some(&trace), "stat"))?;
     if entry.kind != FileKind::File || !entry.operable {
+        report(
+            &log.span,
+            "download",
+            Failure::File(FileError::Invalid),
+            None,
+            "stat",
+        );
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "此項目無法下載"));
     }
     if entry.size.is_some_and(|size| size > app.files.max_bytes) {
-        return Err(too_large());
+        report(
+            &log.span,
+            "download",
+            Failure::File(FileError::TooLarge),
+            None,
+            "stat",
+        );
+        return Err(too_large().logged());
     }
     let ticket = random_token();
     {
@@ -590,11 +774,19 @@ async fn ticket(
         let mut tickets = locked(&app.files.tickets);
         tickets.retain(|_, ticket| ticket.expires > now && !ticket.login.cancel.is_cancelled());
         if tickets.len() >= MAX_TICKETS {
+            report(
+                &log.span,
+                "download",
+                Failure::File(FileError::Busy),
+                None,
+                "ticket",
+            );
             return Err(busy());
         }
         tickets.insert(
             ticket.clone(),
             Ticket {
+                number: log.number,
                 sid,
                 path: request.path,
                 login,
@@ -626,39 +818,60 @@ async fn download(
     let (session, mut scope) = app.files.usable(&ticket.sid, &login, &app.shutdown)?;
     // 建立 ticket 的登入若不同，其到期時間同樣適用。
     scope.expires = scope.expires.min(ticket.login.expires);
-    let permit = session
-        .transfers
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| busy())?;
+    let log = Transfer::new(ticket.number, &session.span);
+    let trace = log.trace();
+    let fail = |failure, step| failed(&log.span, "download", failure, Some(&trace), step);
+    let permit = session.transfers.clone().try_acquire_owned().map_err(|_| {
+        report(
+            &log.span,
+            "download",
+            Failure::File(FileError::Busy),
+            None,
+            "open",
+        );
+        busy()
+    })?;
     let path = ticket.path;
     let FileRead {
         name,
         size,
         mut chunks,
     } = session
-        .request(&scope, |reply| FileRequest::Read { path, reply })
-        .await?;
+        .request(&scope, |reply| FileRequest::Read {
+            path,
+            reply,
+            trace: trace.clone(),
+        })
+        .await
+        .map_err(|failure| fail(failure, "open"))?;
     // 回應一定帶 Content-Length，才能讓截斷的下載被看出來。
-    let size = size.ok_or(Failure::File(FileError::Failed))?;
+    let size = size.ok_or_else(|| fail(Failure::File(FileError::Failed), "size"))?;
     if size > app.files.max_bytes {
-        return Err(too_large());
+        fail(Failure::File(FileError::TooLarge), "size");
+        return Err(too_large().logged());
     }
+    tracing::info!(parent: &log.span, "download started: bytes={size}");
     let body = if size == 0 {
         // 長度 0 的 body 不會被讀取，須在回應前確認來源正常結束。
         let next = tokio::select! {
             biased;
-            _ = scope.ended() => return Err(ended()),
+            _ = scope.ended() => {
+                log.aborted("download", scope.reason(), 0, 0);
+                return Err(ended());
+            }
             next = timeout(IDLE_TIMEOUT, chunks.recv()) => next,
         };
         match next {
-            Ok(None) => Body::empty(),
-            Ok(Some(Err(error))) => return Err(Failure::File(error).into()),
-            Ok(Some(Ok(_))) => return Err(Failure::File(FileError::Failed).into()),
-            Err(_) => return Err(Failure::Timeout.into()),
+            Ok(None) => {
+                log.completed("download", 0);
+                Body::empty()
+            }
+            Ok(Some(Err(error))) => return Err(fail(Failure::File(error), "read")),
+            Ok(Some(Ok(_))) => return Err(fail(Failure::File(FileError::Failed), "length")),
+            Err(_) => return Err(fail(Failure::Timeout, "read")),
         }
     } else {
-        stream_body(chunks, size, scope, permit)
+        stream_body(chunks, size, scope, permit, log.clone(), trace.clone())
     };
     let mut response = Response::new(body);
     let headers = response.headers_mut();
@@ -687,17 +900,48 @@ fn stream_body(
     size: u64,
     scope: Scope,
     permit: OwnedSemaphorePermit,
+    log: Transfer,
+    trace: FileTrace,
 ) -> Body {
     let (out, pieces) = mpsc::channel(1);
-    tokio::spawn(async move {
-        let _permit = permit;
-        tokio::select! {
-            biased;
-            _ = scope.ended() => {}
-            _ = out.closed() => {}
-            _ = pump(source, size, &out) => {}
+    let span = log.span.clone();
+    tokio::spawn(
+        async move {
+            let _permit = permit;
+            let mut received = 0;
+            let end = tokio::select! {
+                biased;
+                _ = scope.ended() => None,
+                end = pump(source, size, &out, &mut received) => Some(end),
+                _ = out.closed() => Some(Pumped::ClientGone),
+            };
+            // 工作階段結束時外掛也會中斷來源；原因以工作階段為準。
+            let end = end.filter(|end| *end == Pumped::Complete || !scope.is_ended());
+            let abort = |reason| log.aborted("download", reason, received, size);
+            match end {
+                None => abort(scope.reason()),
+                Some(Pumped::Complete) => log.completed("download", size),
+                Some(Pumped::ClientGone) => abort("client-cancelled"),
+                Some(Pumped::Idle) => abort("idle"),
+                Some(Pumped::Source(FileError::Cancelled)) => abort("cancelled"),
+                Some(Pumped::Source(error)) => report(
+                    &log.span,
+                    "download",
+                    Failure::File(error),
+                    Some(&trace),
+                    "read",
+                ),
+                Some(Pumped::Length) => report(
+                    &log.span,
+                    "download",
+                    Failure::File(FileError::Failed),
+                    Some(&trace),
+                    "length",
+                ),
+            }
         }
-    });
+        .instrument(span),
+    );
     Body::from_stream(futures_util::stream::unfold(
         Some(pieces),
         |pieces| async move {
@@ -711,36 +955,56 @@ fn stream_body(
     ))
 }
 
+/// How moving a download's data ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pumped {
+    Complete,
+    Source(FileError),
+    /// More or fewer bytes than announced.
+    Length,
+    Idle,
+    ClientGone,
+}
+
 async fn pump(
     mut source: mpsc::Receiver<Result<Bytes, FileError>>,
     size: u64,
     out: &mpsc::Sender<Piece>,
-) -> Option<()> {
-    let mut total = 0u64;
+    total: &mut u64,
+) -> Pumped {
     let mut held: Option<Bytes> = None;
     loop {
-        match timeout(IDLE_TIMEOUT, source.recv()).await.ok()? {
+        let Ok(next) = timeout(IDLE_TIMEOUT, source.recv()).await else {
+            return Pumped::Idle;
+        };
+        match next {
             Some(Ok(data)) if data.is_empty() => {}
             Some(Ok(data)) => {
-                total = total.checked_add(data.len() as u64)?;
-                if total > size {
-                    return None;
+                *total = total.saturating_add(data.len() as u64);
+                if *total > size {
+                    return Pumped::Length;
                 }
                 if let Some(previous) = held.replace(data) {
-                    out.send(Piece::Data(previous)).await.ok()?;
+                    if out.send(Piece::Data(previous)).await.is_err() {
+                        return Pumped::ClientGone;
+                    }
                 }
             }
-            Some(Err(_)) => return None,
+            Some(Err(error)) => return Pumped::Source(error),
             None => break,
         }
     }
-    if total != size {
-        return None;
+    if *total != size {
+        return Pumped::Length;
     }
     if let Some(last) = held {
-        out.send(Piece::Data(last)).await.ok()?;
+        if out.send(Piece::Data(last)).await.is_err() {
+            return Pumped::ClientGone;
+        }
     }
-    out.send(Piece::Done).await.ok()
+    // HTTP 層收滿 Content-Length 就可能丟棄 body，之後送不出 `Done` 不代表失敗。
+    let _ = out.send(Piece::Done).await;
+    Pumped::Complete
 }
 
 /// RFC 6266：ASCII 後備檔名加上 RFC 5987 的 UTF-8 `filename*`。
@@ -790,37 +1054,53 @@ async fn create(
     Json(request): Json<CreateRequest>,
 ) -> Result<Response, ApiError> {
     valid_path(&request.path)?;
-    if request.size > app.files.max_bytes {
-        return Err(too_large());
-    }
     let login = Login::new(auth.cancel, auth.expires);
     let (session, scope) = app.files.usable(&sid, &login, &app.shutdown)?;
-    let permit = session
-        .transfers
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| busy())?;
+    let log = Transfer::new(app.files.next_transfer(), &session.span);
+    let refuse = |error, step| {
+        report(&log.span, "upload", Failure::File(error), None, step);
+    };
+    if request.size > app.files.max_bytes {
+        refuse(FileError::TooLarge, "create");
+        return Err(too_large().logged());
+    }
+    let permit = session.transfers.clone().try_acquire_owned().map_err(|_| {
+        refuse(FileError::Busy, "create");
+        busy()
+    })?;
     // 提早回報同名；提交時仍由外掛最終把關。
     let path = request.path.clone();
+    let looked = log.trace();
     match session
-        .request(&scope, |reply| FileRequest::Stat { path, reply })
+        .request(&scope, |reply| FileRequest::Stat {
+            path,
+            reply,
+            trace: looked.clone(),
+        })
         .await
     {
         // 資料夾不能被覆寫；`directory` 讓前端不要再詢問是否覆寫。
         Ok(entry) if entry.kind == FileKind::Directory => {
+            refuse(FileError::Exists, "stat");
             let body = json!({"error": "同名的資料夾已存在，無法覆寫", "directory": true});
             return Ok((StatusCode::CONFLICT, Json(body)).into_response());
         }
         Ok(_) if !request.overwrite => {
+            refuse(FileError::Exists, "stat");
             return Err(Failure::File(FileError::Exists).into());
         }
         Ok(_) | Err(Failure::File(FileError::NotFound)) => {}
-        Err(failure) => return Err(failure.into()),
+        Err(failure) => {
+            return Err(failed(&log.span, "upload", failure, Some(&looked), "stat"));
+        }
     }
     let (chunks, chunk_receiver) = mpsc::channel(1);
     let (reply, answer) = oneshot::channel();
     let now = Instant::now();
+    let trace = log.trace();
     let upload = Arc::new(Upload {
+        log: log.clone(),
+        trace: trace.clone(),
         sid,
         size: request.size,
         scope: scope.clone(),
@@ -844,20 +1124,34 @@ async fn create(
         overwrite: request.overwrite,
         chunks: chunk_receiver,
         reply,
+        trace,
     };
+    let fail = |failure| failed(&log.span, "upload", failure, None, "open");
     tokio::select! {
         biased;
-        _ = scope.ended() => return Err(ended()),
+        _ = scope.ended() => {
+            log.aborted("upload", scope.reason(), 0, upload.size);
+            return Err(ended());
+        }
         sent = timeout(REQUEST_TIMEOUT, session.requests.send(write)) => sent
-            .map_err(|_| Failure::Timeout)?
-            .map_err(|_| Failure::Closed)?,
+            .map_err(|_| fail(Failure::Timeout))?
+            .map_err(|_| fail(Failure::Closed))?,
     }
     upload.touch_progress();
-    app.files.insert_upload(id.clone(), upload.clone())?;
-    tokio::spawn(supervise(app.files.clone(), id.clone(), upload));
+    app.files
+        .insert_upload(id.clone(), upload.clone())
+        .inspect_err(|_| refuse(FileError::Busy, "create"))?;
+    tracing::info!(
+        parent: &log.span,
+        "upload started: bytes={} overwrite={}",
+        upload.size,
+        request.overwrite
+    );
+    let span = log.span.clone();
+    tokio::spawn(supervise(app.files.clone(), id.clone(), upload).instrument(span));
     Ok((
         StatusCode::CREATED,
-        Json(json!({"upload_id": id, "chunk_size": CHUNK_SIZE})),
+        Json(json!({"upload_id": id, "chunk_size": CHUNK_SIZE, "transfer": log.number})),
     )
         .into_response())
 }
@@ -930,8 +1224,18 @@ async fn chunk(
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
+    let refused = |step| {
+        report(
+            &upload.log.span,
+            "upload",
+            Failure::File(FileError::TooLarge),
+            None,
+            step,
+        );
+    };
     if declared.is_some_and(|length| length > CHUNK_SIZE as u64) {
-        return Err(chunk_too_large());
+        refused("receive-chunk");
+        return Err(chunk_too_large().logged());
     }
     let mut scope = upload.scope.clone();
     scope.logins[1] = auth.cancel;
@@ -940,12 +1244,34 @@ async fn chunk(
         .clone()
         .try_acquire_owned()
         .map_err(|_| busy())?;
-    let data = read_chunk(&upload, &scope, body).await?;
+    let data = read_chunk(&upload, &scope, body)
+        .await
+        .map_err(|error| match error.status {
+            StatusCode::GATEWAY_TIMEOUT => {
+                report(
+                    &upload.log.span,
+                    "upload",
+                    Failure::Timeout,
+                    None,
+                    "receive-chunk",
+                );
+                error.logged()
+            }
+            StatusCode::BAD_REQUEST => {
+                tracing::info!(parent: &upload.log.span, "upload chunk interrupted");
+                error
+            }
+            StatusCode::PAYLOAD_TOO_LARGE => {
+                refused("receive-chunk");
+                error.logged()
+            }
+            _ => error,
+        })?;
 
     let mut open = upload.open.lock().await;
     let received = upload.received();
     if let Some(Err(failure)) = upload.outcome() {
-        return Err(failure.into());
+        return Err(ApiError::from(failure).logged());
     }
     if offset < received {
         return Ok(received_json(received));
@@ -988,12 +1314,28 @@ async fn chunk(
                 },
                 None => Failure::Ended,
             };
-            upload.finish(Err(failure));
-            Err(failure.into())
+            upload.finish(
+                Err(failure),
+                if matches!(
+                    failure,
+                    Failure::Ended | Failure::File(FileError::Cancelled)
+                ) {
+                    scope.reason()
+                } else {
+                    "write"
+                },
+            );
+            Err(ApiError::from(failure).logged())
         }
         Err(_) => {
             upload.touch_body();
-            Err(Failure::Timeout.into())
+            Err(failed(
+                &upload.log.span,
+                "upload",
+                Failure::Timeout,
+                None,
+                "forward",
+            ))
         }
     }
 }
@@ -1005,7 +1347,7 @@ async fn status(
 ) -> Result<Response, ApiError> {
     let upload = app.files.upload(&sid, &id)?;
     match upload.outcome() {
-        Some(Err(failure)) => Err(failure.into()),
+        Some(Err(failure)) => Err(ApiError::from(failure).logged()),
         _ => Ok(received_json(upload.received())),
     }
 }
@@ -1023,13 +1365,19 @@ async fn commit(upload: Arc<Upload>, open: Open) {
             Err(_) => Err(Failure::Closed),
         }
     };
-    let outcome = tokio::select! {
+    let (outcome, detail) = tokio::select! {
         biased;
-        _ = upload.abort.cancelled() => Err(Failure::Ended),
-        _ = upload.scope.ended() => Err(Failure::Ended),
-        outcome = timeout(COMMIT_TIMEOUT, exchange) => outcome.unwrap_or(Err(Failure::Timeout)),
+        _ = upload.abort.cancelled() => (Err(Failure::Ended), upload.scope.reason()),
+        _ = upload.scope.ended() => (Err(Failure::Ended), upload.scope.reason()),
+        outcome = timeout(COMMIT_TIMEOUT, exchange) => match outcome {
+            Ok(Err(Failure::File(FileError::Cancelled))) => {
+                (Err(Failure::File(FileError::Cancelled)), upload.scope.reason())
+            }
+            Ok(outcome) => (outcome, "commit"),
+            Err(_) => (Err(Failure::Timeout), "commit"),
+        },
     };
-    upload.finish(outcome);
+    upload.finish(outcome, detail);
 }
 
 async fn complete(
@@ -1048,7 +1396,8 @@ async fn complete(
             }
             upload.committing.store(true, Ordering::SeqCst);
             if let Some(open) = open.take() {
-                tokio::spawn(commit(upload.clone(), open));
+                let span = upload.log.span.clone();
+                tokio::spawn(commit(upload.clone(), open).instrument(span));
             }
         } else if !upload.committing.load(Ordering::SeqCst) && upload.outcome().is_none() {
             return Err(ended());
@@ -1061,20 +1410,32 @@ async fn complete(
     };
     match outcome.unwrap_or(Err(Failure::Ended)) {
         Ok(size) => Ok((StatusCode::CREATED, Json(json!({"size": size}))).into_response()),
-        Err(failure) => Err(failure.into()),
+        // 失敗已由 `finish` 記錄。
+        Err(failure) => Err(ApiError::from(failure).logged()),
     }
+}
+
+#[derive(Deserialize)]
+struct AbortQuery {
+    after: Option<String>,
 }
 
 async fn abort(
     State(app): State<Arc<App>>,
     Path((sid, id)): Path<(String, String)>,
+    axum::extract::Query(query): axum::extract::Query<AbortQuery>,
     _auth: AuthorizedSameOrigin,
 ) -> Result<StatusCode, ApiError> {
+    // 只影響日誌用詞：頁面在上傳失敗後的清理不是使用者取消。
+    let reason = match query.after.as_deref() {
+        Some("failure") => "browser-gave-up",
+        _ => "user-cancelled",
+    };
     match app.files.upload(&sid, &id) {
         // 提交已經開始就無法撤回。
         Ok(upload) if upload.committing.load(Ordering::SeqCst) => {}
         Ok(upload) => {
-            upload.discard().await;
+            upload.discard(reason).await;
             locked(&app.files.uploads).remove(&id);
         }
         // 重複呼叫：只要工作階段還在就視為已中止。
