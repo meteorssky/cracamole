@@ -4,6 +4,7 @@
   inset-inline: 0;
   margin-inline: auto;
   inline-size: fit-content;
+  overflow-wrap: anywhere;
   max-inline-size: calc(100vw - 2rem);
   z-index: 60;
   padding: var(--space-3) var(--space-4);

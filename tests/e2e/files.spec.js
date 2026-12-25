@@ -18,6 +18,8 @@ const CONNECTIONS = [
   connection('alpha', '主機甲', { 'enable-sftp': 'true' }),
   connection('beta', '主機乙', { 'enable-sftp': 'true' }),
   connection('plain', '未啟用'),
+  connection('other', '其他主機'),
+  connection('extra', '第四台'),
 ];
 const PROTOCOLS = [{
   name: 'ssh', label: 'SSH', default_port: 22, identity: 'host-key',
@@ -51,6 +53,7 @@ async function serve(page, hooks = {}) {
       '/api/session': { authenticated: true, webrtc: false },
       '/api/protocols': PROTOCOLS,
       '/api/connections': CONNECTIONS,
+      '/api/logout': {},
     }[url.pathname];
     if (fixed) return route.fulfill({ json: fixed });
 
@@ -112,7 +115,11 @@ async function serve(page, hooks = {}) {
   });
   await page.routeWebSocket(/\/api\/connections\/.+\/tunnel/, socket => {
     const id = new URL(socket.url()).pathname.split('/')[3];
-    const tunnel = { input: [], end: () => socket.close({ code: 1000 }) };
+    const tunnel = {
+      input: [],
+      end: () => socket.close({ code: 1000 }),
+      lose: () => socket.close({ code: 3000, reason: '519' }), // what a broken network looks like
+    };
     server.tunnels.push(tunnel);
     socket.onMessage(message => {
       if (message.startsWith('0.,4.ping,')) socket.send(message);
@@ -308,12 +315,61 @@ test('download takes a ticket and lets the browser save the file', async ({ page
   await expect(page.locator('#terminal-status')).toHaveText('已連線');
 });
 
-test('switching sessions aborts uploads and ignores late replies', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('cracamole.keepSessions', '3'));
+// Chunks named in `hold` are not answered until release(name).
+function holdChunks(hold) {
+  const held = new Map(); // file name -> { upload, offset, body, route }
+  const chunk = async request => {
+    const name = request.upload.path.split('/').pop();
+    if (!hold.includes(name)) return false;
+    held.set(name, request);
+    return true;
+  };
+  const release = async (name, reply) => {
+    const { upload, offset, body, route } = held.get(name);
+    hold.splice(hold.indexOf(name), 1);
+    if (reply) return route.fulfill(reply);
+    upload.received = offset + body.length;
+    return route.fulfill({ json: { received: upload.received } });
+  };
+  return { chunk, held, release };
+}
+
+const row = (page, name) => uploads(page).getByRole('listitem').filter({ hasText: name });
+const card = (page, name) => page.getByRole('article').filter({
+  has: page.getByRole('button', { name: `連線 ${name}`, exact: true }),
+});
+const notice = page => page.locator('#toast');
+const dialog = page => page.getByRole('dialog');
+const unloadPrevented = page => page.evaluate(() => {
+  const event = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+});
+
+async function toLibrary(page) {
+  await more(page).click();
+  await page.getByRole('menuitem', { name: '← 返回選單' }).click();
+}
+
+async function keep(page, label) {
+  await more(page).click();
+  await page.getByRole('menuitemradio', { name: label }).click();
+}
+
+// Switch to a session already open, from the library.
+async function switchTo(page, name) {
+  const toggle = page.getByRole('button', { name: '開啟連線庫' });
+  if (await toggle.isVisible()) await toggle.click();
+  await page.getByRole('button', { name: `連線 ${name}`, exact: true }).click();
+  await expect(page.locator('#terminal-status')).toHaveText('已連線');
+}
+
+test('switching sessions keeps each upload, directory and sid; late replies stay with their session', async ({ page }) => {
+  const hold = holdChunks(['one.bin', 'wait.bin', 'two.bin']);
   let release;
   let slow = false;
   const server = await serve(page, {
-    chunk: () => true, // never answered
+    chunk: hold.chunk,
     list: (session, wanted) => {
       if (!slow || session !== '$sid-alpha') return undefined;
       return new Promise(resolve => {
@@ -324,23 +380,270 @@ test('switching sessions aborts uploads and ignores late replies', async ({ page
     },
   });
   await openPanel(page);
-  await choose(page, file('one.bin', KIB));
-  await expect.poll(() => actions(server, 'chunk').length).toBe(1);
+  await list(page).getByRole('button', { name: 'docs/' }).click();
+  await expect(list(page)).toContainText('inner.txt');
+  await choose(page, file('one.bin', 600 * KIB), file('wait.bin', KIB), file('queued.bin', KIB));
+  await expect.poll(() => hold.held.size).toBe(2);
+  await expect(row(page, 'queued.bin')).toContainText('等待中');
   slow = true;
   await panel(page).getByRole('button', { name: '重新整理' }).click();
   await expect.poll(() => Boolean(release)).toBe(true);
+
   await connect(page, '主機乙');
-  await expect.poll(() => actions(server, 'abort')).toEqual([['abort', 'u1']]);
   await expect.poll(() => server.lists.at(-1).session).toBe('$sid-beta');
   await expect(uploads(page)).toBeHidden();
+  await expect(page.locator('#files-announce')).toHaveText('');
   release();
+  slow = false;
   await expect(list(page)).toContainText('zeta.txt');
   await expect(panel(page)).not.toContainText('late-alpha');
-  // ending the session clears the panel; a session without the option closes it
-  await page.getByRole('button', { name: '中斷連線' }).click();
+  // the late reply went to the session that asked for it
+  await switchTo(page, '主機甲');
+  await expect(list(page)).toContainText('late-alpha');
+  await switchTo(page, '主機乙');
+  await expect(list(page)).toContainText('zeta.txt');
+  await choose(page, file('two.bin', 600 * KIB));
+  await expect.poll(() => hold.held.has('two.bin')).toBe(true);
+  await expect(uploads(page).getByRole('listitem')).toHaveCount(1);
+  expect(actions(server, 'create').map(call => [call[1], call[3]])).toEqual(expect.arrayContaining([
+    ['/home/tester/docs/one.bin', '$sid-alpha'], ['/home/tester/two.bin', '$sid-beta'],
+  ]));
+  for (const call of actions(server, 'create')) {
+    expect(call[3]).toBe(call[1].endsWith('two.bin') ? '$sid-beta' : '$sid-alpha');
+  }
+
+  // the hidden session finishes, queued file included, without touching this panel
+  await hold.release('one.bin');
+  await hold.release('wait.bin');
+  await expect.poll(() => actions(server, 'complete').length).toBe(3);
+  await expect(notice(page)).toContainText('「主機甲」');
+  await expect(uploads(page).getByRole('listitem')).toHaveCount(1);
+  await expect(row(page, 'two.bin')).toContainText('上傳中');
+  await expect(page.locator('#files-announce')).toHaveText('');
+
+  await switchTo(page, '主機甲');
+  await expect(list(page)).toContainText('inner.txt'); // its own listing, refreshed
+  await expect(panel(page)).not.toContainText('zeta.txt');
+  await expect(panel(page).getByRole('navigation', { name: '路徑' }).getByRole('button', { name: 'docs' }))
+    .toHaveAttribute('aria-current', 'location');
+  await expect(uploads(page).getByRole('listitem')).toHaveCount(3);
+  await expect(uploads(page)).not.toContainText('two.bin');
+  for (const name of ['one.bin', 'wait.bin', 'queued.bin']) await expect(row(page, name)).toContainText('已完成');
+  expect(actions(server, 'abort')).toEqual([]);
+
+  await switchTo(page, '主機乙');
+  await expect(row(page, 'two.bin')).toContainText('0 B / 600.0 KB');
+  await hold.release('two.bin');
+  await expect(row(page, 'two.bin')).toContainText('已完成');
+});
+
+test('in the library an upload goes on, shows on the host, warns before unload and reports when done', async ({ page }) => {
+  const hold = holdChunks(['one.bin']);
+  const server = await serve(page, { chunk: hold.chunk });
+  await openPanel(page);
+  await choose(page, file('one.bin', 600 * KIB), file('two.bin', KIB));
+  await expect.poll(() => hold.held.has('one.bin')).toBe(true);
+  await expect.poll(() => actions(server, 'complete').length).toBe(1);
+  await toLibrary(page);
   await expect(panel(page)).toBeHidden();
+  await expect(card(page, '主機甲')).toContainText('上傳中 1');
+  const open = page.getByRole('button', { name: '連線 主機甲', exact: true });
+  await expect(open).toHaveAccessibleDescription('上傳中 1');
+  await expect(page.getByRole('region', { name: /已開啟/ })).toContainText('上傳中 1');
+  expect(await unloadPrevented(page)).toBe(true);
+
+  await hold.release('one.bin');
+  await expect(notice(page)).toHaveText('「主機甲」：one.bin 上傳完成。');
+  await expect(card(page, '主機甲')).not.toContainText('上傳中');
+  expect(actions(server, 'abort')).toEqual([]);
+
+  await switchTo(page, '主機甲');
+  await expect(panel(page)).toBeVisible(); // it was open when the session was left
+  await expect(row(page, 'one.bin')).toContainText('已完成');
+});
+
+test('background conflicts and failures wait for a person; nothing is overwritten', async ({ page }) => {
+  const hold = holdChunks(['first.bin']);
+  const server = await serve(page, { chunk: hold.chunk });
+  server.existing.add('/home/tester/zeta.txt');
+  await openPanel(page);
+  await choose(page, file('first.bin', KIB));
+  await expect.poll(() => hold.held.has('first.bin')).toBe(true);
+  // a conflict frees its slot for the files after it
+  await choose(page, file('zeta.txt', KIB), file('after.bin', KIB));
+  await expect(row(page, 'after.bin')).toContainText('已完成');
+  await toLibrary(page);
+  await expect(card(page, '主機甲')).toContainText('上傳中 1・待確認 1');
+  await hold.release('first.bin', { status: 400, json: { error: '寫入失敗。' } });
+  await expect(notice(page)).toContainText('「主機甲」：first.bin 上傳失敗。請開啟該連線的「檔案」面板處理。');
+  await expect(card(page, '主機甲')).toContainText('待確認 1・上傳失敗 1');
+  expect(actions(server, 'create').map(call => call[2])).toEqual([false, false, false]);
+
+  await switchTo(page, '主機甲');
+  await expect(row(page, 'first.bin')).toContainText('寫入失敗。');
+  await uploads(page).getByRole('button', { name: '覆寫 zeta.txt' }).click();
+  await expect(row(page, 'zeta.txt')).toContainText('已完成');
+  await toLibrary(page);
+  await expect(card(page, '主機甲')).toContainText('上傳失敗 1');
+  await switchTo(page, '主機甲');
+  await panel(page).getByRole('button', { name: '清除已結束的項目' }).click();
+  await toLibrary(page);
+  await expect(card(page, '主機甲')).not.toContainText('上傳');
+});
+
+test('a conflict found in the background is announced; several completions share one toast', async ({ page }) => {
+  const hold = holdChunks(['a.bin', 'b.bin']);
+  const server = await serve(page, { chunk: hold.chunk });
+  server.existing.add('/home/tester/zeta.txt');
+  await openPanel(page);
+  await choose(page, file('a.bin', KIB), file('b.bin', KIB), file('zeta.txt', KIB));
+  await expect.poll(() => hold.held.size).toBe(2);
+  await toLibrary(page);
+  await Promise.all([hold.release('a.bin'), hold.release('b.bin')]);
+  await expect(notice(page)).toContainText('2 個檔案上傳完成');
+  await expect(notice(page)).toContainText('zeta.txt 同名檔案待確認');
+  await expect(card(page, '主機甲')).toContainText('待確認 1');
+  expect(actions(server, 'create').map(call => call[2])).toEqual([false, false, false]);
+});
+
+test('confirmations that would cancel uploads give the count; cancelling them keeps uploading', async ({ page }) => {
+  const hold = holdChunks(['one.bin']);
+  const server = await serve(page, { chunk: hold.chunk });
+  await openPanel(page);
+  await choose(page, file('one.bin', KIB), file('two.bin', KIB));
+  await expect.poll(() => hold.held.has('one.bin')).toBe(true);
+  await expect.poll(() => actions(server, 'complete').length).toBe(1);
+  const count = '有 1 個上傳尚未完成，會一併取消。';
+  const untouched = async () => {
+    await expect(dialog(page)).toBeHidden();
+    expect(actions(server, 'abort')).toEqual([]);
+  };
+  const cancel = () => dialog(page).getByRole('button', { name: '取消' }).click();
+
+  // eviction at the limit
+  await connect(page, '主機乙');
   await connect(page, '未啟用');
-  await expect(panel(page)).toBeHidden();
+  await page.getByRole('button', { name: '開啟連線庫' }).click();
+  await page.getByRole('button', { name: '連線 其他主機', exact: true }).click();
+  await expect(dialog(page)).toContainText('「主機甲」');
+  await expect(dialog(page)).toContainText(count);
+  await cancel();
+  await untouched();
+
+  // lowering the limit
+  await keep(page, '切換即中斷');
+  await expect(dialog(page)).toContainText(count);
+  await cancel();
+  await untouched();
+  await more(page).click();
+  await expect(page.getByRole('menuitemradio', { name: '保持最多 3 條' })).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  expect(await page.evaluate(() => localStorage.getItem('cracamole.keepSessions'))).not.toBe('1');
+
+  // confirming goes through: cancelled, with a toast naming the connection
+  await keep(page, '切換即中斷');
+  await dialog(page).getByRole('button', { name: '中斷並調整' }).click();
+  await expect.poll(() => actions(server, 'abort')).toEqual([['abort', 'u1']]);
+  await expect(notice(page)).toContainText('「主機甲」：有 1 個上傳尚未完成');
+});
+
+test('switch-disconnects mode asks with the count before switching or going back', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('cracamole.keepSessions', '1'));
+  const hold = holdChunks(['one.bin']);
+  const server = await serve(page, { chunk: hold.chunk });
+  await openPanel(page);
+  await choose(page, file('one.bin', KIB));
+  await expect.poll(() => hold.held.has('one.bin')).toBe(true);
+  const count = '有 1 個上傳尚未完成，會一併取消。';
+  for (const leave of [
+    async () => {
+      await page.getByRole('button', { name: '開啟連線庫' }).click();
+      await page.getByRole('button', { name: '連線 主機乙', exact: true }).click();
+    },
+    () => toLibrary(page),
+    () => page.evaluate(() => history.back()),
+  ]) {
+    await leave();
+    await expect(dialog(page)).toContainText(count);
+    await dialog(page).getByRole('button', { name: '取消' }).click();
+    await expect(dialog(page)).toBeHidden();
+    await expect(row(page, 'one.bin')).toContainText('上傳中');
+    expect(actions(server, 'abort')).toEqual([]);
+    const scrim = page.getByRole('button', { name: '關閉連線庫' });
+    if (await scrim.isVisible()) await scrim.click();
+  }
+  await toLibrary(page);
+  await dialog(page).getByRole('button', { name: '中斷並返回' }).click();
+  await expect.poll(() => actions(server, 'abort')).toEqual([['abort', 'u1']]);
+  await expect(card(page, '主機甲')).not.toContainText('上傳中');
+});
+
+test('disconnect, reconnect and logout cancel uploads and release them', async ({ page }) => {
+  const hold = holdChunks(['one.bin', 'two.bin', 'three.bin']);
+  const server = await serve(page, { chunk: hold.chunk });
+  await openPanel(page);
+  await choose(page, file('one.bin', KIB));
+  await expect.poll(() => hold.held.has('one.bin')).toBe(true);
+  await page.getByRole('button', { name: '中斷連線' }).click();
+  await expect(dialog(page)).toBeHidden(); // no extra confirmation
+  await expect.poll(() => actions(server, 'abort')).toEqual([['abort', 'u1']]);
+  await expect(notice(page)).toContainText('「主機甲」：有 1 個上傳尚未完成');
+  await expect(notice(page)).not.toContainText('切換');
+
+  await openPanel(page);
+  await expect(panel(page).locator('#files-status')).toContainText('「主機甲」有 1 個上傳尚未完成');
+  await expect(uploads(page)).toBeHidden();
+  await choose(page, file('two.bin', KIB));
+  await expect.poll(() => hold.held.has('two.bin')).toBe(true);
+  // the tunnel of a hidden session drops: same end, one toast that names it
+  await connect(page, '主機乙');
+  server.tunnels.at(-2).end();
+  await expect.poll(() => actions(server, 'abort')).toEqual([['abort', 'u1'], ['abort', 'u2']]);
+  await expect(notice(page)).toContainText('「主機甲」：有 1 個上傳尚未完成');
+
+  await choose(page, file('three.bin', KIB));
+  await expect.poll(() => hold.held.has('three.bin')).toBe(true);
+  await toLibrary(page);
+  await more(page).click();
+  await page.getByRole('menuitem', { name: '登出' }).click();
+  await expect(page.locator('#login-view')).toBeVisible();
+  await expect.poll(() => actions(server, 'abort').length).toBe(3);
+  await expect(page.locator('#files-upload-list > li')).toHaveCount(0);
+  await expect(page.locator('.card__uploads')).toHaveCount(0);
+  expect(await unloadPrevented(page)).toBe(false);
+});
+
+test('an automatic reconnect after a suspended page cancels, and starts with nothing', async ({ page }) => {
+  const hold = holdChunks(['one.bin']);
+  const server = await serve(page, { chunk: hold.chunk });
+  await openPanel(page);
+  await choose(page, file('one.bin', KIB), file('done.bin', KIB));
+  await expect(row(page, 'done.bin')).toContainText('已完成');
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('freeze'));
+    document.dispatchEvent(new Event('resume'));
+  });
+  server.tunnels[0].lose();
+  await expect.poll(() => server.tunnels.length).toBe(2);
+  await expect(page.locator('#terminal-status')).toHaveText('已連線');
+  await expect.poll(() => actions(server, 'abort')).toEqual([['abort', 'u1']]);
+  await expect(panel(page).locator('#files-status')).toContainText('「主機甲」有 1 個上傳尚未完成');
+  await expect(list(page)).toContainText('zeta.txt');
+  await expect(uploads(page)).toBeHidden();
+  await expect(page.locator('#files-upload-list > li')).toHaveCount(0);
+});
+
+test('a 401 from a background upload goes to the login screen', async ({ page }) => {
+  const hold = holdChunks(['one.bin']);
+  const server = await serve(page, { chunk: hold.chunk });
+  await openPanel(page);
+  await choose(page, file('one.bin', KIB));
+  await expect.poll(() => hold.held.has('one.bin')).toBe(true);
+  await connect(page, '主機乙');
+  await hold.release('one.bin', { status: 401, json: { error: '請先登入。' } });
+  await expect(page.locator('#login-view')).toBeVisible();
+  await expect(page.locator('.card__uploads')).toHaveCount(0);
+  await expect.poll(() => actions(server, 'abort')).toEqual([['abort', 'u1']]);
 });
 
 test('a closed tunnel aborts and clears; 401 returns to the login screen', async ({ page }) => {
@@ -444,6 +747,42 @@ for (const scheme of ['dark', 'light']) {
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
       expect(results.violations.map(violation => violation.id)).toEqual([]);
       await page.screenshot({ path: info.outputPath(`files-${label}-${scheme}.png`) });
+    });
+  }
+}
+
+for (const scheme of ['dark', 'light']) {
+  for (const [label, viewport] of [['desktop', { width: 1280, height: 900 }], ['360', { width: 360, height: 640 }]]) {
+    test(`library upload status, layout and axe: ${label} ${scheme}`, async ({ page }, info) => {
+      await page.setViewportSize(viewport);
+      await page.emulateMedia({ colorScheme: scheme });
+      const hold = holdChunks(['one.bin']);
+      const server = await serve(page, { chunk: hold.chunk });
+      server.existing.add('/home/tester/zeta.txt');
+      await openPanel(page);
+      await choose(page, file('zeta.txt', KIB), file('one.bin', KIB));
+      await expect.poll(() => hold.held.has('one.bin')).toBe(true);
+      await toLibrary(page);
+      const host = card(page, '主機甲');
+      await expect(host).toContainText('上傳中 1・待確認 1');
+      const note = await host.locator('.card__uploads').boundingBox();
+      const box = await host.boundingBox();
+      expect(note.x + note.width).toBeLessThanOrEqual(box.x + box.width);
+      // the status never squeezes a host name away
+      for (const name of await page.getByText('主機甲', { exact: true }).all()) {
+        if (await name.isVisible()) expect((await name.boundingBox()).width).toBeGreaterThan(40);
+      }
+      expect(await page.locator('html').evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+      const results = await new AxeBuilder({ page }).include('#library')
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+      expect(results.violations.map(violation => violation.id)).toEqual([]);
+      await page.screenshot({ path: info.outputPath(`library-uploads-${label}-${scheme}.png`) });
+      await hold.release('one.bin');
+      await expect(notice(page)).toContainText('one.bin 上傳完成');
+      const toast = await notice(page).boundingBox();
+      expect(toast.x).toBeGreaterThanOrEqual(0);
+      expect(toast.x + toast.width).toBeLessThanOrEqual(viewport.width);
+      await page.screenshot({ path: info.outputPath(`upload-toast-${label}-${scheme}.png`) });
     });
   }
 }

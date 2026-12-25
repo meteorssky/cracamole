@@ -247,6 +247,68 @@ test('queue: two at a time, cancel frees a slot, conflict can be overwritten, la
   assert.deepStrictEqual(queue.items, []);
 });
 
+test('queue: a file waiting for an overwrite decision does not hold up the others', async () => {
+  const { createUploadQueue, isUnfinished, uploadSummary } = await load('session/upload.js');
+  const overwrites = [];
+  const queue = createUploadQueue({
+    run: async item => {
+      overwrites.push(item.overwrite);
+      return { outcome: item.name.startsWith('same') ? 'conflict' : item.name === 'bad' ? 'failed' : 'done' };
+    },
+  });
+  for (const name of ['same1', 'same2', 'c', 'bad', 'e']) queue.add(new File(['x'], name), '/' + name);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepStrictEqual(queue.items.map(item => item.state), ['conflict', 'conflict', 'done', 'failed', 'done']);
+  assert.deepStrictEqual(overwrites, [false, false, false, false, false]);
+  assert.deepStrictEqual(queue.items.map(isUnfinished), [true, true, false, false, false]);
+  assert.strictEqual(uploadSummary(queue.items), '待確認 2・上傳失敗 1');
+  assert.strictEqual(uploadSummary([{ state: 'queued' }, { state: 'finishing' }, { state: 'done' }]), '上傳中 2');
+  assert.strictEqual(uploadSummary([{ state: 'done' }, { state: 'cancelled' }]), '');
+});
+
+test('notices: events close together share one toast, per connection, until it is gone', async () => {
+  const { createUploadNotices, NOTICE_DELAY_MS, NOTICE_HOLD_MS } = await load('session/upload-notices.js');
+  const shown = [];
+  let timers = [];
+  let serial = 0;
+  const notices = createUploadNotices({
+    show: text => shown.push(text),
+    setTimer: (run, ms) => {
+      timers.push({ id: ++serial, run, ms });
+      return serial;
+    },
+    clearTimer: id => { timers = timers.filter(timer => timer.id !== id); },
+  });
+  const fire = ms => {
+    const due = timers.filter(timer => timer.ms === ms);
+    timers = timers.filter(timer => timer.ms !== ms);
+    for (const timer of due) timer.run();
+  };
+  const file = (id, name) => ({ id, name });
+
+  notices.add('a', '主機甲', file(1, 'one'), 'done');
+  notices.add('a', '主機甲', file(2, 'two'), 'done');
+  assert.deepStrictEqual(shown, []);
+  fire(NOTICE_DELAY_MS);
+  assert.deepStrictEqual(shown, ['「主機甲」：2 個檔案上傳完成（one 等）。']);
+  // still on screen: what follows is added to it, not put over it
+  notices.add('b', '主機乙', file(1, 'x'.repeat(60)), 'conflict');
+  notices.add('a', '主機甲', file(3, 'three'), 'failed');
+  fire(NOTICE_DELAY_MS);
+  assert.strictEqual(shown.at(-1), '「主機甲」：2 個檔案上傳完成（one 等）、three 上傳失敗。'
+    + `「主機乙」：${'x'.repeat(40)}… 同名檔案待確認。請開啟該連線的「檔案」面板處理。`);
+  // after it is gone, only what is new
+  fire(NOTICE_HOLD_MS);
+  notices.cancelled('a', '主機甲', 2); // shown at once
+  assert.strictEqual(shown.at(-1), '「主機甲」：有 2 個上傳尚未完成，已因工作階段中斷、結束或重新連線而取消。'
+    + '請重新整理清單確認，需要時重新上傳。');
+  assert.ok(!shown.at(-1).includes('切換'));
+  notices.add('a', '主機甲', file(4, 'late'), 'done');
+  notices.clear();
+  fire(NOTICE_DELAY_MS);
+  assert.strictEqual(shown.length, 3);
+});
+
 test('editor: file transfer is off by default, SSH only, and keeps the contract parameter names', async () => {
   const { OPTION_SECTIONS, readOptions } = await load('views/options.js');
   const section = OPTION_SECTIONS.find(item => item.id === 'ssh-files');
