@@ -3092,13 +3092,37 @@ mod tests {
         }
     }
 
+    /// 預設的測試伺服器位置：fixture workspace 的 debug 產物，與 rdp_video_cases.rs 的建置指示一致。
+    /// 輸出目錄向 cargo 查詢，因為使用者可能設定了 `target-dir`。
+    fn default_rdp_fixture_binary() -> std::path::PathBuf {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/rdp-fixture/Cargo.toml");
+        let output = std::process::Command::new(env!("CARGO"))
+            .args(["metadata", "--no-deps", "--format-version", "1"])
+            .arg("--manifest-path")
+            .arg(manifest)
+            .output()
+            .expect("無法執行 cargo metadata");
+        assert!(
+            output.status.success(),
+            "cargo metadata 失敗：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("cargo metadata 輸出不是 JSON");
+        let target = metadata["target_directory"]
+            .as_str()
+            .expect("cargo metadata 缺少 target_directory");
+        std::path::Path::new(target).join("debug").join(format!(
+            "cracamole-rdp-fixture{}",
+            std::env::consts::EXE_SUFFIX
+        ))
+    }
+
     fn rdp_fixture() -> Option<RdpFixture> {
         let binary = std::env::var_os("CRACAMOLE_RDP_FIXTURE")
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../tests/rdp-fixture/target/release/cracamole-rdp-fixture.exe")
-            });
+            .unwrap_or_else(default_rdp_fixture_binary);
         if !binary.exists() {
             eprintln!("略過：找不到 RDP 測試伺服器 {}", binary.display());
             return None;

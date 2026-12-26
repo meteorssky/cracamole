@@ -26,11 +26,27 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y openssh-client fonts-noto-cjk
       - run: cargo fmt --all -- --check
       - run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build RDP test server
+        # 缺少執行檔時 RDP 案例只會略過，因此建置失敗或 cargo 未回報路徑就讓本步驟失敗。
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=$(cargo build --manifest-path tests/rdp-fixture/Cargo.toml --locked --message-format=json-render-diagnostics | python -c '
+          import json, sys
+          paths = [m["executable"] for m in map(json.loads, sys.stdin.buffer)
+                   if m.get("reason") == "compiler-artifact" and m.get("executable")
+                   and m["target"]["name"] == "cracamole-rdp-fixture"]
+          if not paths:
+              sys.exit("cargo did not report the cracamole-rdp-fixture executable")
+          sys.stdout.write(paths[-1])
+          ')
+          test -f "$fixture"
+          echo "CRACAMOLE_RDP_FIXTURE=$fixture" >> "$GITHUB_ENV"
+      - run: cargo test --workspace --locked
       - run: python -m unittest discover -s tests/oracle -v
       # 只跑壓力測試；其他 ignored 測試需要外部 VNC／RDP／Web 服務。
-      - run: cargo test --workspace --test stress -- --ignored
+      - run: cargo test --workspace --locked --test stress -- --ignored
         env:
           STRESS_ITERS: '20000'
   desktop-gpui:
@@ -42,6 +58,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build RDP test server
+        # 缺少執行檔時 RDP 案例只會略過，因此建置失敗或 cargo 未回報路徑就讓本步驟失敗。
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=$(cargo build --manifest-path tests/rdp-fixture/Cargo.toml --locked --message-format=json-render-diagnostics | python -c '
+          import json, sys
+          paths = [m["executable"] for m in map(json.loads, sys.stdin.buffer)
+                   if m.get("reason") == "compiler-artifact" and m.get("executable")
+                   and m["target"]["name"] == "cracamole-rdp-fixture"]
+          if not paths:
+              sys.exit("cargo did not report the cracamole-rdp-fixture executable")
+          sys.stdout.write(paths[-1])
+          ')
+          test -f "$fixture"
+          echo "CRACAMOLE_RDP_FIXTURE=$fixture" >> "$GITHUB_ENV"
       - shell: bash
         # 失敗時把相關輸出寫成註記，不需下載完整日誌就能判讀。
         run: |
@@ -157,7 +189,7 @@ jobs:
           docker compose -p cracamole-oracle -f docker/compose.oracle.yml down -v
           docker rm -f smoke || true
   fuzz-nightly:
-    if: github.event_name == 'schedule' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
