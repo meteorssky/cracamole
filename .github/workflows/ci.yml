@@ -53,6 +53,17 @@ jobs:
             echo "::error::${body//$'\n'/'%0A'}"
             exit 1
           }
+  web-unit:
+    # tests/e2e/*.test.js（node:test）；Playwright 只收 *.spec.js。只用 Node 內建模組，不需 npm ci。
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm run test:unit
+        working-directory: tests/e2e
   audit:
     # 比對兩份 lockfile 與 RustSec 已知漏洞資料庫。
     runs-on: ubuntu-latest

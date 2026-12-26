@@ -2,7 +2,8 @@
   "name": "cracamole-e2e",
   "private": true,
   "scripts": {
-    "test": "playwright test"
+    "test": "playwright test",
+    "test:unit": "node -e \"if(!require('fs').readdirSync('.').some(f=>f.endsWith('.test.js'))){console.error('no *.test.js files found');process.exit(1)}\" && node --test \"*.test.js\""
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
