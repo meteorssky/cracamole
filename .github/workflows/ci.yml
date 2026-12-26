@@ -137,23 +137,73 @@ jobs:
           docker compose -p cracamole-oracle -f docker/compose.oracle.yml build oracle
           docker compose -p cracamole-oracle -f docker/compose.oracle.yml up -d --no-build --wait
           python tests/oracle/compare_args.py --allow-terminal-encoding-extension
+      - name: Collect container evidence
+        if: always()
+        run: |
+          mkdir -p target/deployment
+          sudo journalctl -u docker -u containerd --since '-3 hours' --no-pager > target/deployment/docker-daemon.log 2>&1 || true
+          sudo dmesg --ctime > target/deployment/kernel.log 2>&1 || true
+          docker image inspect cracamole:ci cracamole-oracle:bb1ba8ed > target/deployment/images.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: docker-evidence
+          path: |
+            target/oracle/
+            target/deployment/
+            target/validation/
+      - name: Clean disposable test containers
+        if: always()
+        run: |
+          docker compose -p cracamole-oracle -f docker/compose.oracle.yml down -v
+          docker rm -f smoke || true
+  web-image:
+    # 只建置一次，三個瀏覽器工作測試同一個映像。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Java-free application
+        run: docker build -f docker/cracamole-web.Dockerfile -t cracamole-web:ci .
+      - name: Export image
+        shell: bash
+        run: docker save cracamole-web:ci | gzip -1 > cracamole-web-image.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cracamole-web-image
+          path: cracamole-web-image.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+  browser:
+    needs: web-image
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 須與 tests/e2e/playwright.config.js 的 projects 一致，漏列的瀏覽器不會被測試。
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: tests/e2e/package-lock.json
-      - name: Build Java-free application
-        run: docker build -f docker/cracamole-web.Dockerfile -t cracamole-web:ci .
+      - uses: actions/download-artifact@v4
+        with:
+          name: cracamole-web-image
+          path: ${{ runner.temp }}
       - name: Prepare Java-free browser tests
         run: |
+          docker load -i "$RUNNER_TEMP/cracamole-web-image.tar.gz"
           docker compose -p cracamole-e2e -f docker/compose.e2e.yml build backend rdp
           docker compose -p cracamole-e2e -f docker/compose.e2e.yml up -d --no-build --wait
           cd tests/e2e
           npm ci
-          npx playwright install --with-deps chromium firefox webkit
+          npx playwright install --with-deps ${{ matrix.browser }}
       - name: Java-free browser tests
-        # 正常約 25 分鐘；上限不含上一步的下載時間。
-        timeout-minutes: 60
+        # 正常約 10 分鐘；上限不含上一步的下載時間。
+        timeout-minutes: 30
         run: |
           # Playwright 的 WebKit 關閉頁面時常當掉，寫出當機檔會讓磁碟堵塞數分鐘，
           # 連帶使 Docker 與 RDP 逾時。當機本身仍會記在 kernel.log。
@@ -161,7 +211,7 @@ jobs:
           mkdir -p target/deployment
           sh scripts/ci_host_monitor.sh > target/deployment/host.log 2>&1 &
           cd tests/e2e
-          npm test
+          npm test -- --project=${{ matrix.browser }}
           cd ../..
           python scripts/validate_web_container.py
       - name: Collect container evidence
@@ -171,23 +221,19 @@ jobs:
           docker compose -p cracamole-e2e -f docker/compose.e2e.yml logs > target/deployment/e2e.log 2>&1
           sudo journalctl -u docker -u containerd --since '-3 hours' --no-pager > target/deployment/docker-daemon.log 2>&1 || true
           sudo dmesg --ctime > target/deployment/kernel.log 2>&1 || true
-          docker image inspect cracamole:ci cracamole-web:ci cracamole-oracle:bb1ba8ed > target/deployment/images.json
+          docker image inspect cracamole-web:ci > target/deployment/images.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: docker-evidence
+          name: browser-evidence-${{ matrix.browser }}
           path: |
-            target/oracle/
             target/deployment/
             target/validation/
             tests/e2e/test-results/
             tests/e2e/playwright-report/
       - name: Clean disposable test containers
         if: always()
-        run: |
-          docker compose -p cracamole-e2e -f docker/compose.e2e.yml down -v
-          docker compose -p cracamole-oracle -f docker/compose.oracle.yml down -v
-          docker rm -f smoke || true
+        run: docker compose -p cracamole-e2e -f docker/compose.e2e.yml down -v
   fuzz-nightly:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
