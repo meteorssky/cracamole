@@ -31,11 +31,15 @@ ssh "$HOST" "docker build -q -f '$DIR/backend.Dockerfile' -t cracamole-e2e-backe
 ssh -o ExitOnForwardFailure=yes -N -L 26022:127.0.0.1:26022 -L 26023:127.0.0.1:26023 "$HOST" & TUNNEL=$!
 export CARGO_INCREMENTAL=0
 if [ "${CRACAMOLE_TEXT_SKIP_BUILD:-0}" != 1 ]; then
-  cargo build --locked -p cracamole-web
+  # Ask cargo where it put the binary (target-dir may be configured elsewhere).
+  MESSAGES=$(cargo build --locked -p cracamole-web --message-format=json-render-diagnostics)
+  APP=$(printf '%s\n' "$MESSAGES" | node -e 'let exe; require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => { let m; try { m = JSON.parse(line); } catch { return; } if (m.reason === "compiler-artifact" && m.target.name === "cracamole-web" && m.target.kind.includes("bin") && m.executable) exe = m.executable; }).on("close", () => { if (!exe) { console.error("cargo did not report the cracamole-web executable"); process.exit(1); } process.stdout.write(process.platform === "win32" ? exe.replace(/\\/g, "/") : exe); });')
+else
+  METADATA=$(cargo metadata --no-deps --format-version 1 --locked)
+  APP=$(printf '%s' "$METADATA" | node -e 'let json = ""; process.stdin.setEncoding("utf8").on("data", (d) => { json += d; }).on("end", () => { const win = process.platform === "win32"; const dir = JSON.parse(json).target_directory; process.stdout.write((win ? dir.replace(/\\/g, "/") : dir) + "/debug/cracamole-web" + (win ? ".exe" : "")); });')
 fi
-APP=target/debug/cracamole-web
-[ ! -f "$APP.exe" ] || APP="$APP.exe"
-# Windows locks a running executable. Run a copy so other checks can rebuild target/debug.
+[ -f "$APP" ] || { echo "cracamole-web executable not found: $APP" >&2; exit 1; }
+# Windows locks a running executable. Run a copy so other checks can rebuild the cargo output.
 cp "$APP" "$DATA/cracamole-web.exe"
 CRACAMOLE_ADMIN_PASSWORD=fixture-admin-password-2026 CRACAMOLE_HTTP_BIND=127.0.0.1:18082 CRACAMOLE_DATA_DIR="$DATA" \
   "$DATA/cracamole-web.exe" > "$DATA/web.log" 2>&1 & WEB=$!

@@ -12,10 +12,12 @@ tar -C tests/e2e -c rdp.Dockerfile rdp.sh | ssh "$HOST" "tar -x --no-same-owner 
 ssh "$HOST" "cd $DIR/tests/e2e && docker build -q -f rdp.Dockerfile -t cracamole-rdp-dev . >/dev/null && docker rm -f cracamole-rdp-dev >/dev/null 2>&1; docker run -d --name cracamole-rdp-dev -p 127.0.0.1:13389:3389 cracamole-rdp-dev >/dev/null"
 ssh -o ExitOnForwardFailure=yes -N -L 13389:127.0.0.1:13389 "$HOST" & TUNNEL=$!
 export CARGO_INCREMENTAL=0
-cargo build -p cracamole-web
+# Ask cargo where it put the binary (target-dir may be configured elsewhere).
+MESSAGES=$(cargo build -p cracamole-web --message-format=json-render-diagnostics)
+APP=$(printf '%s\n' "$MESSAGES" | node -e 'let exe; require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => { let m; try { m = JSON.parse(line); } catch { return; } if (m.reason === "compiler-artifact" && m.target.name === "cracamole-web" && m.target.kind.includes("bin") && m.executable) exe = m.executable; }).on("close", () => { if (!exe) { console.error("cargo did not report the cracamole-web executable"); process.exit(1); } process.stdout.write(process.platform === "win32" ? exe.replace(/\\/g, "/") : exe); });')
 DATA=$(mktemp -d)
 CRACAMOLE_ADMIN_PASSWORD=fixture-admin-password-2026 CRACAMOLE_HTTP_BIND=127.0.0.1:18081 CRACAMOLE_DATA_DIR="$DATA" \
-  LOG_LEVEL=debug target/debug/cracamole-web > "$DATA/web.log" 2>&1 & WEB=$!
+  LOG_LEVEL=debug "$APP" > "$DATA/web.log" 2>&1 & WEB=$!
 trap 'kill $WEB $TUNNEL 2>/dev/null; ssh "$HOST" "docker rm -f cracamole-rdp-dev >/dev/null 2>&1; rm -rf $DIR"; echo "--- web log tail ---"; tail -20 "$DATA/web.log"' EXIT
 sleep 3
 cd tests/e2e

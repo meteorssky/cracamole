@@ -42,9 +42,51 @@ fn fixture_binary() -> Option<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("CRACAMOLE_RDP_FIXTURE") {
         return Some(std::path::PathBuf::from(path));
     }
-    let default = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/rdp-fixture/target/debug/cracamole-rdp-fixture");
+    let default = fixture_target_directory().join("debug").join(format!(
+        "cracamole-rdp-fixture{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     default.exists().then_some(default)
+}
+
+/// Asks cargo for the fixture workspace's target directory: it is not
+/// necessarily `tests/rdp-fixture/target` (`target-dir` may be configured).
+fn fixture_target_directory() -> std::path::PathBuf {
+    let manifest =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/rdp-fixture/Cargo.toml");
+    let output = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .arg("--manifest-path")
+        .arg(manifest)
+        .output()
+        .expect("cargo metadata runs");
+    assert!(
+        output.status.success(),
+        "cargo metadata failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json = String::from_utf8(output.stdout).expect("cargo metadata is UTF-8");
+    json_string_field(&json, "target_directory")
+        .expect("cargo metadata has target_directory")
+        .into()
+}
+
+/// Reads one string field without a JSON dependency. Only the escapes a path
+/// can realistically contain (`\\`, `\"`, `\/`) are accepted.
+fn json_string_field(json: &str, key: &str) -> Option<String> {
+    let start = format!("\"{key}\":\"");
+    let mut chars = json[json.find(&start)? + start.len()..].chars();
+    let mut value = String::new();
+    loop {
+        match chars.next()? {
+            '"' => return Some(value),
+            '\\' => match chars.next()? {
+                escaped @ ('\\' | '"' | '/') => value.push(escaped),
+                _ => return None,
+            },
+            other => value.push(other),
+        }
+    }
 }
 
 /// Spawns the fixture in `nla-frames` mode (NLA auth + a bitmap every 50ms)

@@ -350,8 +350,8 @@ cargo test --workspace --locked
 # 需 tests/e2e 已 npm ci 並安裝 chromium，預設忽略）。gib_ 案例另實傳 1 GiB，需約 4 GiB 暫存空間
 cargo test -p cracamole-web --test browser_files --locked -- --ignored --nocapture
 
-# 前端（對比度、語法、斷線原因分類、連線庫篩選，無須 Docker）
-node --test tests/e2e/contrast.test.js tests/e2e/syntax.test.js tests/e2e/reasons.test.js tests/e2e/library-logic.test.js
+# 前端單元測試（tests/e2e/*.test.js 全部；需 Node.js 22 以上，無須 npm ci 或 Docker，CI 執行同一指令）
+npm --prefix tests/e2e run test:unit
 
 # 完整瀏覽器 E2E（SSH / Telnet / RDP 測試容器 + Playwright）
 docker compose -p cracamole-e2e -f docker/compose.e2e.yml up -d --build --wait
