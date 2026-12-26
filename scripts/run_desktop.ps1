@@ -14,28 +14,42 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$profileDir = if ($Release) { 'release' } else { 'debug' }
 if ($Legacy) {
-    $binary = Join-Path $root "target\$profileDir\cracamole-desktop-win32.exe"
+    $name = 'cracamole-desktop-win32'
     $build = @("build", "-p", "cracamole-desktop", "--bin", "cracamole-desktop-win32", "--locked")
 } else {
-    $binary = Join-Path $root "desktop-gpui\target\$profileDir\cracamole-desktop-gpui.exe"
+    $name = 'cracamole-desktop-gpui'
     $build = @('build', '--manifest-path', (Join-Path $root 'desktop-gpui\Cargo.toml'), '--locked')
 }
 
 if ($Release) { $build += '--release' }
+# 執行檔位置以本次建置回報的為準，不假設輸出目錄（使用者可能設定了 target-dir）。
+$build += '--message-format=json-render-diagnostics'
 # GPUI 的元件樹很深，rustc 預設堆疊可能不足。
 $env:RUST_MIN_STACK = '536870912'
 # 相依套件的建置腳本會在編譯時執行，建置期間移除既有的管理員密碼。
 $inherited = [Environment]::GetEnvironmentVariable('CRACAMOLE_ADMIN_PASSWORD', 'Process')
 [Environment]::SetEnvironmentVariable('CRACAMOLE_ADMIN_PASSWORD', $null, 'Process')
 Push-Location $root
-try { & cargo @build }
+# cargo 的 JSON 是 UTF-8，避免非 ASCII 路徑被主控台字碼頁解錯。
+$encoding = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+    $messages = & cargo @build
+}
 finally {
+    [Console]::OutputEncoding = $encoding
     Pop-Location
     [Environment]::SetEnvironmentVariable('CRACAMOLE_ADMIN_PASSWORD', $inherited, 'Process')
 }
 if ($LASTEXITCODE -ne 0) { throw '建置失敗' }
+$binary = $messages |
+    Where-Object { $_ -like '*"reason":"compiler-artifact"*' } |
+    ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.target.name -eq $name -and $_.target.kind -contains 'bin' -and $_.executable } |
+    ForEach-Object { $_.executable } |
+    Select-Object -Last 1
+if (-not $binary -or -not (Test-Path -LiteralPath $binary)) { throw "找不到建置出的執行檔：$name" }
 
 $secure = Read-Host '請輸入管理員密碼（至少 12 字元）' -AsSecureString
 $previous = [Environment]::GetEnvironmentVariable('CRACAMOLE_ADMIN_PASSWORD', 'Process')

@@ -1,5 +1,17 @@
-﻿param([string]$Binary = "$PSScriptRoot/../../../target/debug/cracamole-desktop.exe")
+﻿param([string]$Binary)
 $ErrorActionPreference = 'Stop'
+if (-not $Binary) {
+    # 預設測試 Win32 版（cracamole-desktop 是啟動器）；輸出目錄向 cargo 查詢。
+    $encoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+        $metadata = & cargo metadata --no-deps --format-version 1 --manifest-path (Join-Path $PSScriptRoot '../../../Cargo.toml')
+    }
+    finally { [Console]::OutputEncoding = $encoding }
+    if ($LASTEXITCODE -ne 0) { throw 'cargo metadata 失敗' }
+    $Binary = Join-Path (($metadata -join "`n") | ConvertFrom-Json).target_directory 'debug\cracamole-desktop-win32.exe'
+    if (-not (Test-Path -LiteralPath $Binary)) { throw "找不到執行檔：$Binary（請先執行 cargo build -p cracamole-desktop --bin cracamole-desktop-win32 --locked）" }
+}
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
