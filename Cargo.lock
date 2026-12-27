@@ -829,6 +829,8 @@ dependencies = [
  "guac-session",
  "guac-terminal",
  "guacd",
+ "hyper",
+ "hyper-util",
  "openh264",
  "proto-media",
  "rand 0.9.5",

@@ -1,6 +1,8 @@
 use crate::colors::{ColorScheme, Rgb};
 use crate::font::FontSet;
+use crate::handler::{Bounded, WidthProbe};
 use crate::keyboard::{KeyModes, Keyboard};
+use crate::osc::OscFilter;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
@@ -107,6 +109,8 @@ impl Default for TerminalOptions {
 pub struct Terminal {
     term: Term<Listener>,
     parser: Processor,
+    osc: OscFilter,
+    probe: WidthProbe,
     shared: Arc<Mutex<Shared>>,
     opts: TerminalOptions,
     keyboard: Keyboard,
@@ -156,6 +160,8 @@ impl Terminal {
         Self {
             term,
             parser: Processor::new(),
+            osc: OscFilter::default(),
+            probe: WidthProbe::default(),
             shared,
             opts,
             keyboard: Keyboard::default(),
@@ -197,10 +203,31 @@ impl Terminal {
 
     /// Feed bytes received from the remote host.
     pub fn feed(&mut self, data: &[u8]) {
-        self.parser.advance(&mut self.term, data);
+        self.osc.feed(data, |chunk| {
+            let mut handler = Bounded {
+                term: &mut self.term,
+                probe: &mut self.probe,
+            };
+            self.parser.advance(&mut handler, chunk)
+        });
         self.clamp_viewport();
         let mut s = self.shared.lock().unwrap();
         self.out.append(&mut s.to_remote);
+    }
+
+    /// Bytes of an unterminated OSC string currently held back. Test/fuzz helper.
+    pub fn osc_buffered_len(&self) -> usize {
+        self.osc.buffered_len()
+    }
+
+    /// Most zero-width characters held by any cell, scrollback included. Test/fuzz helper.
+    pub fn longest_zerowidth(&self) -> usize {
+        let grid = self.term.grid();
+        (grid.topmost_line().0..=grid.bottommost_line().0)
+            .flat_map(|line| (0..self.cols).map(move |col| Point::new(Line(line), Column(col))))
+            .map(|point| grid[point].zerowidth().map_or(0, <[char]>::len))
+            .max()
+            .unwrap_or(0)
     }
 
     /// Bytes to send to the remote host (keyboard input, paste, emulator replies).

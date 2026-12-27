@@ -55,6 +55,7 @@ async fn app_with_registry(
         data_dir: directory.into(),
         secure_cookie: false,
         trusted_proxies: Vec::new(),
+        allowed_hosts: Vec::new(),
         backend: backend.into(),
         shutdown,
         media_registry,
@@ -84,6 +85,7 @@ async fn app_with_webrtc(
         data_dir: directory.into(),
         secure_cookie: false,
         trusted_proxies: Vec::new(),
+        allowed_hosts: Vec::new(),
         backend: backend.into(),
         shutdown,
         media_registry: Arc::new(MediaRegistry::default()),
@@ -162,7 +164,7 @@ async fn static_assets_revalidate_but_dynamic_responses_are_not_cached() {
     )
     .await;
     let request = |path: &str, tag: Option<&str>| {
-        let mut builder = Request::builder().uri(path);
+        let mut builder = Request::builder().uri(path).header("host", "localhost");
         if let Some(tag) = tag {
             builder = builder.header("if-none-match", tag);
         }
@@ -645,6 +647,7 @@ async fn web_login_rate_limit_and_corrupt_storage_fail_explicitly() {
         data_dir: dir.path().into(),
         secure_cookie: false,
         trusted_proxies: Vec::new(),
+        allowed_hosts: Vec::new(),
         backend: "127.0.0.1:1".parse::<SocketAddr>().unwrap().into(),
         shutdown: CancellationToken::new(),
         media_registry: Arc::new(MediaRegistry::default()),
@@ -675,6 +678,7 @@ async fn web_trusted_proxy_preserves_independent_login_limits() {
         data_dir: dir.path().into(),
         secure_cookie: false,
         trusted_proxies: vec!["127.0.0.1".parse().unwrap()],
+        allowed_hosts: Vec::new(),
         backend: "127.0.0.1:1".parse::<SocketAddr>().unwrap().into(),
         shutdown: CancellationToken::new(),
         media_registry: Arc::new(MediaRegistry::default()),

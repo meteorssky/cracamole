@@ -1,8 +1,5 @@
 use cracamole_web::WebConfig;
-use std::{
-    future::IntoFuture, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc,
-    time::Duration,
-};
+use std::{net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
@@ -45,13 +42,24 @@ async fn run(level: guacd::config::LogLevel) -> Result<(), String> {
     let trusted_proxies = cracamole_web::parse_trusted_proxies(
         &std::env::var("CRACAMOLE_TRUSTED_PROXIES").unwrap_or_default(),
     )?;
+    let allowed_hosts = cracamole_web::parse_allowed_hosts(
+        // 非 UTF-8 的值同樣視為無效。
+        &std::env::var_os("CRACAMOLE_ALLOWED_HOSTS")
+            .unwrap_or_default()
+            .to_string_lossy(),
+    )?;
     // The effective settings, none of them secret.
     let settings = format!(
-        "log_level={} webrtc={} max_file_bytes={max_file_bytes} trusted_proxies={}",
+        "log_level={} webrtc={} max_file_bytes={max_file_bytes} trusted_proxies={} allowed_hosts={}",
         guacd::logging::level_name(&level.tracing_level()),
         if webrtc.enabled { "on" } else { "off" },
         if trusted_proxies.is_empty() {
             "none"
+        } else {
+            "set"
+        },
+        if allowed_hosts.is_empty() {
+            "default"
         } else {
             "set"
         },
@@ -67,7 +75,8 @@ async fn run(level: guacd::config::LogLevel) -> Result<(), String> {
             std::env::var_os("CRACAMOLE_DATA_DIR").unwrap_or_else(|| "data".into()),
         ),
         secure_cookie: std::env::var("CRACAMOLE_SECURE_COOKIE").is_ok_and(|s| s == "true"),
-        trusted_proxies,
+        trusted_proxies: trusted_proxies.clone(),
+        allowed_hosts,
         backend: cracamole_web::BackendLink::Memory(daemon),
         shutdown: shutdown.clone(),
         // Phase 3 Stage 0d: one media registry per process, shared by the
@@ -107,24 +116,21 @@ async fn run(level: guacd::config::LogLevel) -> Result<(), String> {
         }
         signal.cancel();
     });
-    let server = axum::serve(
+    let server = cracamole_web::serve::serve(
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown({
-        let shutdown = shutdown.clone();
-        async move { shutdown.cancelled().await }
-    })
-    .into_future();
+        app,
+        trusted_proxies,
+        Default::default(),
+        shutdown.clone(),
+    );
     tokio::pin!(server);
     tokio::select! {
-        result=&mut server => {shutdown.cancel();result.map_err(|e|e.to_string())?;}
+        _=&mut server => {shutdown.cancel();}
         result=&mut backend_task => {
             let normal=shutdown.is_cancelled();shutdown.cancel();
             // 未結束的連線（例如標頭只送一半）不受 graceful shutdown 控制，不得無限期等待。
-            match tokio::time::timeout(HTTP_DRAIN, &mut server).await {
-                Ok(result) => result.map_err(|e| e.to_string())?,
-                Err(_) => tracing::warn!("open HTTP connections did not finish within {HTTP_DRAIN:?}; exiting"),
+            if tokio::time::timeout(HTTP_DRAIN, &mut server).await.is_err() {
+                tracing::warn!("open HTTP connections did not finish within {HTTP_DRAIN:?}; exiting");
             }
             return if normal {Ok(())} else {Err(format!("private daemon stopped: {result:?}"))};
         }

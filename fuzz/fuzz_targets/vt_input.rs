@@ -1,6 +1,6 @@
 #![no_main]
 use guac_display::Display;
-use guac_terminal::{FontSet, Terminal, TerminalOptions};
+use guac_terminal::{FontSet, Terminal, TerminalOptions, MAX_OSC_LEN, MAX_ZEROWIDTH};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -11,8 +11,12 @@ fuzz_target!(|data: &[u8]| {
             terminal.resize_px(u32::from(chunk[0]), u32::from(chunk[1]));
         }
         terminal.feed(chunk);
+        // The held OSC string (including its `]`) must never grow past the limit.
+        assert!(terminal.osc_buffered_len() <= MAX_OSC_LEN + 1);
         let _ = terminal.take_output();
     }
+    // No cell, scrollback included, may collect more zero-width characters than the limit.
+    assert!(terminal.longest_zerowidth() <= MAX_ZEROWIDTH);
     let mut display = Display::new(320, 160);
     terminal.render(&mut display);
     let _ = display.flush();

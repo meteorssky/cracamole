@@ -51,6 +51,7 @@ pub async fn app(directory: &Path, backend: SocketAddr) -> Router {
         data_dir: directory.into(),
         secure_cookie: false,
         trusted_proxies: Vec::new(),
+        allowed_hosts: Vec::new(),
         backend: backend.into(),
         shutdown: CancellationToken::new(),
         media_registry: Arc::new(MediaRegistry::default()),

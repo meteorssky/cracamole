@@ -70,4 +70,4 @@ SSH 檔案交換（SFTP，預設關閉）：連線參數 `enable-sftp`、`sftp-r
 - 案例預期值標 `⟳C` 者,表示須以運行中的 C 版 guacd 實測回填,**不可憑記憶當作事實**。
 - 舊計畫的 crate 候選與成熟度判斷不代表現況。以 Cargo.toml／Cargo.lock、實際 API、授權檔與驗證證據為準；新增依賴須核對授權與適用性，不可把「已編譯」當作完整審核。
 - C 版既有缺陷(見 `00-index` §2.6)預設：可觀察行為相容，安全缺陷與明顯 bug 不照抄並記入 DEVIATIONS。SSH 未設定 host key 時拒絕認證，由 Web 顯示指紋供使用者核對並保存信任；撤銷優先，無效設定不得降級為不驗證。RDP 遠端尺寸必須在配置前驗證並取得共用記憶體額度；剪貼簿有總 bytes、串流數與閒置上限，貼上控制碼須過濾。
-- 代理限流：只信任 `CRACAMOLE_TRUSTED_PROXIES` 列出的 TCP peer 所覆寫的單一 `X-Real-IP`，不信任任意 `X-Forwarded-For`。SSH／RDP 身分探測共用併發上限、完整 deadline 及 session／shutdown 取消；細節見 README。這些防護不是全部安全驗收已完成的宣告。
+- 代理限流：只信任 `CRACAMOLE_TRUSTED_PROXIES` 列出的 TCP peer 所覆寫的單一 `X-Real-IP`，不信任任意 `X-Forwarded-For`。SSH／RDP 身分探測共用併發上限、完整 deadline 及 session／shutdown 取消；`Host` 只接受 `localhost`、IP 位址與 `CRACAMOLE_ALLOWED_HOSTS` 列出的名稱（`/health` 除外）；細節見 README。這些防護不是全部安全驗收已完成的宣告。
