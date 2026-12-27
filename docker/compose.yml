@@ -10,6 +10,8 @@ services:
       CRACAMOLE_ADMIN_PASSWORD: ${CRACAMOLE_ADMIN_PASSWORD:?Set a password of at least 12 characters}
       CRACAMOLE_SECURE_COOKIE: ${CRACAMOLE_SECURE_COOKIE:-false}
       CRACAMOLE_TRUSTED_PROXIES: ${CRACAMOLE_TRUSTED_PROXIES:-}
+      # Host names accepted besides localhost and IP addresses; others get 421.
+      CRACAMOLE_ALLOWED_HOSTS: ${CRACAMOLE_ALLOWED_HOSTS:-}
       # error, warning, info, debug or trace; empty means info.
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # SFTP single-file limit in bytes; empty means the default (2 GiB).

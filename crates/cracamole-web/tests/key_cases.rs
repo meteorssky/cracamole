@@ -586,6 +586,7 @@ async fn corrupt_key_file_stops_startup_without_quoting_it() {
         data_dir: dir.path().into(),
         secure_cookie: false,
         trusted_proxies: Vec::new(),
+        allowed_hosts: Vec::new(),
         backend: "127.0.0.1:1"
             .parse::<std::net::SocketAddr>()
             .unwrap()

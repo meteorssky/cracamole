@@ -8,8 +8,12 @@ mod config;
 mod diag;
 /// 工作階段檔案清單、分段上傳與下載 ticket。
 mod files;
+/// Host 檢查（`CRACAMOLE_ALLOWED_HOSTS`）。
+mod host;
 /// `/api/keys`: the SSH private key vault.
 mod keys;
+/// 登入限流。
+mod limit;
 /// Phase 3 Stage 0d: the daemon→browser H.264 media path (registry, entry and
 /// pump) that connects the Stage 0c media channel to the Stage 0b `RtcSession`.
 pub mod media;
@@ -23,6 +27,7 @@ mod trust;
 mod tunnel;
 pub use config::{TurnConfig, WebRtcConfig};
 pub use files::{parse_max_file_bytes, DEFAULT_MAX_FILE_BYTES};
+pub use host::parse_allowed_hosts;
 pub use proxy::parse_trusted_proxies;
 
 use axum::{
@@ -73,6 +78,8 @@ pub struct WebConfig {
     pub data_dir: PathBuf,
     pub secure_cookie: bool,
     pub trusted_proxies: Vec<std::net::IpAddr>,
+    /// `localhost` 與 IP 位址字面值之外，另外接受的主機名稱（見 [`parse_allowed_hosts`]）。
+    pub allowed_hosts: Vec<String>,
     pub backend: BackendLink,
     pub shutdown: CancellationToken,
     /// Phase 3 Stage 0d: the daemon→browser media registry, shared by the
@@ -99,6 +106,8 @@ struct App {
     probes: Arc<Semaphore>,
     imports: Arc<Semaphore>,
     trusted_proxies: Vec<std::net::IpAddr>,
+    /// 未受信任來源帶轉送標頭的警告只記一次。
+    forwarding_warned: std::sync::atomic::AtomicBool,
     shutdown: CancellationToken,
     media: Arc<media::MediaRegistry>,
     webrtc: WebRtcConfig,
@@ -118,7 +127,7 @@ impl FromRequestParts<Arc<App>> for AuthorizedSameOrigin {
         state: &Arc<App>,
     ) -> Result<Self, Self::Rejection> {
         let (expires, cancel) = state.auth.authorize(&parts.headers).await?;
-        auth::same_origin(&parts.headers)?;
+        state.auth.same_origin(&parts.headers)?;
         Ok(Self { expires, cancel })
     }
 }
@@ -262,11 +271,13 @@ pub async fn router(config: WebConfig) -> Result<Router, String> {
         probes: Arc::new(Semaphore::new(4)),
         imports: Arc::new(Semaphore::new(MAX_CONCURRENT_IMPORTS)),
         trusted_proxies: config.trusted_proxies,
+        forwarding_warned: Default::default(),
         shutdown: config.shutdown,
         media: config.media_registry,
         webrtc: config.webrtc,
         files: files::Files::new(config.max_file_bytes),
     });
+    let hosts = Arc::new(host::HostGuard::new(config.allowed_hosts));
     Ok(Router::new()
         .route("/", get(|| async { Html(assets::index()) }))
         .route("/assets/{*path}", get(asset))
@@ -303,6 +314,10 @@ pub async fn router(config: WebConfig) -> Result<Router, String> {
         .route("/api/logs", get(get_logs))
         .merge(files::routes())
         .layer(DefaultBodyLimit::max(128 * 1024))
+        .layer(middleware::from_fn_with_state(
+            hosts,
+            host::require_allowed_host,
+        ))
         .layer(middleware::from_fn(security_headers))
         .layer(middleware::from_fn(log_failures))
         .with_state(app))
@@ -369,7 +384,13 @@ async fn login(
     headers: HeaderMap,
     Json(login): Json<Login>,
 ) -> Result<Response, ApiError> {
-    auth::same_origin(&headers)?;
+    proxy::warn_untrusted_forwarding(
+        &headers,
+        peer.ip(),
+        &app.trusted_proxies,
+        &app.forwarding_warned,
+    );
+    app.auth.same_origin(&headers)?;
     let source_ip = proxy::client_ip(&headers, peer.ip(), &app.trusted_proxies)?;
     let token = app
         .auth
@@ -398,7 +419,7 @@ async fn login(
         .into_response())
 }
 async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, ApiError> {
-    auth::same_origin(&headers)?;
+    app.auth.same_origin(&headers)?;
     if app.auth.logout(&headers).await {
         tracing::info!("web logout");
     }

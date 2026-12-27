@@ -1,5 +1,4 @@
 use crate::{
-    auth,
     diag::DiagLog,
     files,
     store::{
@@ -155,7 +154,7 @@ pub async fn upgrade(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let (expires, cancel) = app.auth.authorize(&headers).await?;
-    auth::same_origin(&headers)?;
+    app.auth.same_origin(&headers)?;
     let connection = app
         .store
         .get(&id)
@@ -362,7 +361,7 @@ pub async fn webrtc_signal(
     tracing::info!("webrtc signal received for {id}");
     // Same auth + origin gate as the tunnel.
     app.auth.authorize(&headers).await?;
-    auth::same_origin(&headers)?;
+    app.auth.same_origin(&headers)?;
     // The server-side switch is a hard gate for signaling too: a stale
     // client that still posts an offer gets a clean rejection (its own
     // fallback reopens the session on the classic display path).

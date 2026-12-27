@@ -34,7 +34,7 @@ fn exits_with_open_connections(signal: &str) {
         ("請求標頭只送一半", "GET /health HTTP/1.1\r\nHost: x\r\n"),
         (
             "請求內容只送一半",
-            "POST /api/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{",
+            "POST /api/login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{",
         ),
         ("閒置的 keep-alive", "GET /health HTTP/1.1\r\nHost: x\r\n\r\n"),
     ] {

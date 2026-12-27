@@ -45,13 +45,24 @@ async fn run(level: guacd::config::LogLevel) -> Result<(), String> {
     let trusted_proxies = cracamole_web::parse_trusted_proxies(
         &std::env::var("CRACAMOLE_TRUSTED_PROXIES").unwrap_or_default(),
     )?;
+    let allowed_hosts = cracamole_web::parse_allowed_hosts(
+        // 非 UTF-8 的值同樣視為無效。
+        &std::env::var_os("CRACAMOLE_ALLOWED_HOSTS")
+            .unwrap_or_default()
+            .to_string_lossy(),
+    )?;
     // The effective settings, none of them secret.
     let settings = format!(
-        "log_level={} webrtc={} max_file_bytes={max_file_bytes} trusted_proxies={}",
+        "log_level={} webrtc={} max_file_bytes={max_file_bytes} trusted_proxies={} allowed_hosts={}",
         guacd::logging::level_name(&level.tracing_level()),
         if webrtc.enabled { "on" } else { "off" },
         if trusted_proxies.is_empty() {
             "none"
+        } else {
+            "set"
+        },
+        if allowed_hosts.is_empty() {
+            "default"
         } else {
             "set"
         },
@@ -68,6 +79,7 @@ async fn run(level: guacd::config::LogLevel) -> Result<(), String> {
         ),
         secure_cookie: std::env::var("CRACAMOLE_SECURE_COOKIE").is_ok_and(|s| s == "true"),
         trusted_proxies,
+        allowed_hosts,
         backend: cracamole_web::BackendLink::Memory(daemon),
         shutdown: shutdown.clone(),
         // Phase 3 Stage 0d: one media registry per process, shared by the

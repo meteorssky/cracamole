@@ -108,6 +108,8 @@ sudo docker compose -p cracamole --env-file .env -f app/docker/compose.yml up -d
 
 **更新版本**
 
+> **升級注意：** 若你是用網域名稱（含區網主機名稱如 `nas.local`）或透過反向代理開啟本服務，**升級前必須先在 `.env` 設定 `CRACAMOLE_ALLOWED_HOSTS`**，否則升級後頁面會回 `421`。以 `localhost` 或 IP 位址開啟不需設定。使用自訂的 compose 檔時，也要把這個變數傳進容器。詳見「[Host 檢查](#host-檢查)」。
+
 ```sh
 cd /opt/cracamole/app && sudo git pull
 cd /opt/cracamole
@@ -145,11 +147,21 @@ cargo run --locked -p cracamole-web
 
 ```dotenv
 CRACAMOLE_SECURE_COOKIE=true
+# 瀏覽器網址列的主機名稱（不含 https://、連接埠或路徑）；逗號分隔多個
+CRACAMOLE_ALLOWED_HOSTS=cracamole.example.com
 # cracamole-web 實際看到的代理 peer IP（宿主機 Nginx → 容器時通常是 Docker bridge gateway，如 172.18.0.1）
 CRACAMOLE_TRUSTED_PROXIES=127.0.0.1,::1
 ```
 
-代理須：保留 `Host` 與 `Origin`、支援 WebSocket 升級、將 `X-Real-IP` 覆寫為直連客戶端 IP。未設定 `CRACAMOLE_TRUSTED_PROXIES` 時，所有使用者會共用同一個登入限流額度。
+代理須：保留 `Host` 與 `Origin`、支援 WebSocket 升級、將 `X-Real-IP` 覆寫為直連客戶端 IP。未設定 `CRACAMOLE_TRUSTED_PROXIES` 時，所有使用者會共用同一個登入限流額度；此時若登入請求帶有 `X-Real-IP`／`X-Forwarded-For`，服務會記一次警告。
+
+> **升級注意：** 以網域或反向代理使用的既有部署，升級前必須先設定 `CRACAMOLE_ALLOWED_HOSTS`，否則所有頁面與 API 會回 `421`。
+
+`CRACAMOLE_SECURE_COOKIE=true` 時，登入與狀態變更只接受 `https` 的 `Origin`，因此無法再以 `http://` 直接開啟服務登入。下列 Nginx 範例適用預設的 443 連接埠；HTTPS 使用其他連接埠時，`Host` 須改用 `$http_host`。
+
+#### Host 檢查
+
+為防止 DNS rebinding，`/health` 以外的所有請求只接受 `Host` 是 `localhost`、IP 位址（IPv4 或 `[IPv6]`），或 `CRACAMOLE_ALLOWED_HOSTS` 列出的名稱（不分大小寫，忽略連接埠與結尾的點；子網域要各自列出），其他一律回 `421` 並說明如何設定。國際化網域填 punycode（`xn--` 開頭）。設定值含 scheme、連接埠、路徑、萬用字元或空項目時服務拒絕啟動。
 
 啟用 SSH 檔案傳輸時另請確認（詳見「[SSH 檔案傳輸](#ssh-檔案傳輸sftp)」）：上傳是分段的 `POST`，每塊 1 MiB（nginx 預設的 `client_max_body_size 1m` 剛好容得下）；下載是單一串流回應，大小可達單檔上限，代理不可緩衝整個回應或限制下載大小與時間。
 
@@ -178,6 +190,7 @@ location / {
 | `CRACAMOLE_DATA_DIR` | 否 | `data`（容器內 `/data`） | 資料目錄（自動設為 `0700`） |
 | `CRACAMOLE_SECURE_COOKIE` | 否 | `false` | Cookie 加 `Secure`（HTTPS 時啟用） |
 | `CRACAMOLE_TRUSTED_PROXIES` | 否 | 空 | 受信任代理 IP（逗號分隔） |
+| `CRACAMOLE_ALLOWED_HOSTS` | 以網域開啟時 | 空 | `localhost` 與 IP 位址之外，另外接受的主機名稱（逗號分隔），見「[Host 檢查](#host-檢查)」 |
 | `CRACAMOLE_FONT_DIRS` | 否 | 系統字型路徑 | 額外 CJK 後備字型目錄 |
 | `CRACAMOLE_WEBRTC` | 否 | `0`（停用） | WebRTC 媒體路徑開關；`1` 啟用。停用時瀏覽器不嘗試 H.264，直接走古典 JPEG/PNG 顯示路徑（server 端同時忽略 `?webrtc=1`，舊客戶端不會黑屏） |
 | `CRACAMOLE_TURN_URL` | 否 | 空 | TURN 中繼 URL，逗號分隔多個（例如 `turn:turn.example.com:3478?transport=udp`、`turns:turn.example.com:5349`）；每項必須以 `turn:`／`turns:` 開頭。設定後須一併提供帳號與密碼，否則啟動失敗 |
@@ -327,11 +340,11 @@ docker compose -p cracamole logs cracamole | grep 'sid=60838dbd'
 
 密碼、私鑰、密語、cookie、下載 ticket、upload id、檔名、路徑、檔案內容、遠端回傳的錯誤訊息文字（可能含路徑），以及瀏覽器送來的任意文字。程式發生 panic 時，日誌只記位置（`panic at 檔案:行:欄`）；panic 訊息可能含資料，只由 Rust 預設行為寫到 stderr（可能多行、未跳脫），不進網頁日誌。分享日誌前仍請檢查：其中包含主機位址、帳號等連線資訊。
 
-啟動時會記一行版本與生效設定（監聽位址、log 等級、WebRTC、單檔上限、是否設定受信任代理）；`LOG_LEVEL` 為 `warning`／`error` 時看不到這行。
+啟動時會記一行版本與生效設定（監聽位址、log 等級、WebRTC、單檔上限、是否設定受信任代理與額外主機名稱）；`LOG_LEVEL` 為 `warning`／`error` 時看不到這行。
 
 ## 安全邊界
 
-1. **驗證與 Session**：密碼由環境變數提供、無預設值、至少 12 字元；Argon2id 雜湊（併發受限）；登入依 IP 限流（60 秒 10 次，超限 `429`）；Cookie 為 `HttpOnly; SameSite=Strict`、8 小時、存於記憶體；狀態變更 API 與 WebSocket 升級強制同源檢查；登出、到期或收到 `SIGTERM`／`SIGINT` 時立即中止該 Session 的所有 tunnel 與探測。
+1. **驗證與 Session**：密碼由環境變數提供、無預設值、至少 12 字元；Argon2id 雜湊（併發受限）；登入限流只計失敗：每個來源（IPv4 位址，或 IPv6 /64）60 秒內最多 10 次，超限 `429`，登入成功即清除；全部來源 60 秒內失敗超過 30 次後，每次驗證前加入漸進延遲（最多 2 秒，只延遲不拒絕）；來源表上限 1024 筆，滿了淘汰最舊者；`Host` 只接受 `localhost`、IP 位址與設定的名稱（`421`）；Cookie 為 `HttpOnly; SameSite=Strict`、8 小時、存於記憶體；狀態變更 API 與 WebSocket 升級強制同源檢查；登出、到期或收到 `SIGTERM`／`SIGINT` 時立即中止該 Session 的所有 tunnel 與探測。
 2. **主機身分**：SSH 嚴格比對 `known_hosts`（含 `@revoked`），首次連線先阻擋並顯示 SHA-256 指紋供核對，**絕不靜默降級為不驗證**；RDP 預設驗證憑證鏈，自簽憑證可核對後釘選指紋。探測全系統最多 4 併發、10 秒逾時，且不傳送登入帳密。
 3. **資源預算**：RDP 與 VNC 桌面單邊上限 4096px，全程序圖形記憶體分別為 512 MiB／256 MiB；VNC 有解壓縮上限，且設了帳密卻只提供「無驗證」時拒絕連線。剪貼簿每連線最多 4 條串流、256 KiB；SSH／Telnet 貼上會過濾 `ESC` 與危險控制字元。
 4. **機密保存（重要）**：連線設定以原子替換寫入 `/data/connections.json`（目錄 `0700`、檔案 `0600`）。**密碼、私鑰、密語目前以明文保存，尚未實作靜態加密**，請保護 Docker volume、備份與 `.env`。HTTP API 只回傳 `configured_secrets` 清單，不回傳機密原文。

@@ -1,6 +1,6 @@
 //! Authenticated, bounded server-identity discovery. No remote credentials are sent.
 
-use crate::{auth, store::Connection, ApiError, App};
+use crate::{store::Connection, ApiError, App};
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -57,7 +57,7 @@ fn acquire_probe(
 
 async fn authorize_probe(app: &App, headers: &HeaderMap) -> Result<Probe, ApiError> {
     let (expires, cancel) = app.auth.authorize(headers).await?;
-    auth::same_origin(headers)?;
+    app.auth.same_origin(headers)?;
     acquire_probe(app, expires, cancel)
 }
 
@@ -220,6 +220,7 @@ pub async fn host_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth;
 
     #[tokio::test]
     async fn pending_probe_exits_on_logout_shutdown_and_expiry() {
@@ -242,6 +243,7 @@ mod tests {
             probes: Arc::new(tokio::sync::Semaphore::new(4)),
             imports: Arc::new(tokio::sync::Semaphore::new(crate::MAX_CONCURRENT_IMPORTS)),
             trusted_proxies: Vec::new(),
+            forwarding_warned: Default::default(),
             files: crate::files::Files::new(crate::DEFAULT_MAX_FILE_BYTES),
             shutdown: CancellationToken::new(),
             media: Arc::new(crate::media::MediaRegistry::default()),

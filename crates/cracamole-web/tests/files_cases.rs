@@ -351,6 +351,7 @@ async fn env_with_limit(max_file_bytes: u64) -> Env {
         data_dir: directory.path().into(),
         secure_cookie: false,
         trusted_proxies: Vec::new(),
+        allowed_hosts: Vec::new(),
         backend: BackendLink::Memory(daemon),
         shutdown: shutdown.clone(),
         media_registry: Arc::new(MediaRegistry::default()),
