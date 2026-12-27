@@ -20,4 +20,19 @@ ignore = [
     # 升級 russh（>= 0.67，注意明確啟用原本內建的演算法 feature）與 ironrdp，
     # 跑過 xrdp e2e 後移除本筆。
     "RUSTSEC-2023-0071",
+
+    # RUSTSEC-2026-0724：zbus 收到標頭含未知欄位的訊息後停止讀取，本機其他程式可藉此
+    # 中斷程式的 D-Bus 連線（阻斷服務，CVSS 5.5）。
+    #
+    # 為何暫不升級（2026-12-27 決定）：修正版為 zbus 6.9.0。desktop-gpui 經 GPUI 的 Linux
+    # 元件（gpui-pre-linux 0.3.12）間接相依 5.19.0 與 6.3.0，`cargo update` 對兩者都沒有
+    # 可更新的版本，須等上游。
+    #
+    # 影響範圍：只出現在 desktop-gpui/Cargo.lock，且只有 Linux 目標會編譯；桌面版只提供
+    # Windows，網頁服務的 Cargo.lock 沒有 zbus。注意本設定兩份 lockfile 皆套用，主
+    # workspace 日後若相依 zbus，須先確認版本 >= 6.9.0。
+    #
+    # 解除條件：GPUI 的相依全部改用 zbus >= 6.9.0 後移除本筆；開始提供 Linux 桌面版之前
+    # 也必須先解決並移除。
+    "RUSTSEC-2026-0724",
 ]
