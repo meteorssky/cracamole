@@ -97,11 +97,11 @@ fn control_characters_cannot_start_another_line() {
 fn the_guacd_format_has_no_time_or_identity() {
     with_default(subscriber(LogLevel::Info, Format::Guacd), || {
         let _span = tracing::error_span!("tunnel", conn = "c-9").entered();
-        tracing::warn!(target: "guacd::test", "c-format-case");
+        tracing::warn!(target: "guacd::test", "guacd-line-case");
     });
     assert_eq!(
-        entries("c-format-case")[0].raw,
-        format!("guacd[{}]: WARNING:\tc-format-case", std::process::id())
+        entries("guacd-line-case")[0].raw,
+        format!("guacd[{}]: WARNING:\tguacd-line-case", std::process::id())
     );
 }
 
