@@ -21,7 +21,7 @@ const GLOBAL_KEPT: usize =
     DELAY_THRESHOLD + (MAX_DELAY.as_millis() / DELAY_STEP.as_millis()) as usize;
 
 /// IPv4 用完整位址；IPv4-mapped IPv6 視為 IPv4；其他 IPv6 以 /64 為一個來源。
-fn source_key(ip: IpAddr) -> IpAddr {
+pub(crate) fn source_key(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() & (u128::MAX << 64))),
         v4 => v4,

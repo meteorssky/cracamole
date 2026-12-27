@@ -1,8 +1,5 @@
 use cracamole_web::WebConfig;
-use std::{
-    future::IntoFuture, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc,
-    time::Duration,
-};
+use std::{net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
@@ -78,7 +75,7 @@ async fn run(level: guacd::config::LogLevel) -> Result<(), String> {
             std::env::var_os("CRACAMOLE_DATA_DIR").unwrap_or_else(|| "data".into()),
         ),
         secure_cookie: std::env::var("CRACAMOLE_SECURE_COOKIE").is_ok_and(|s| s == "true"),
-        trusted_proxies,
+        trusted_proxies: trusted_proxies.clone(),
         allowed_hosts,
         backend: cracamole_web::BackendLink::Memory(daemon),
         shutdown: shutdown.clone(),
@@ -119,24 +116,21 @@ async fn run(level: guacd::config::LogLevel) -> Result<(), String> {
         }
         signal.cancel();
     });
-    let server = axum::serve(
+    let server = cracamole_web::serve::serve(
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown({
-        let shutdown = shutdown.clone();
-        async move { shutdown.cancelled().await }
-    })
-    .into_future();
+        app,
+        trusted_proxies,
+        Default::default(),
+        shutdown.clone(),
+    );
     tokio::pin!(server);
     tokio::select! {
-        result=&mut server => {shutdown.cancel();result.map_err(|e|e.to_string())?;}
+        _=&mut server => {shutdown.cancel();}
         result=&mut backend_task => {
             let normal=shutdown.is_cancelled();shutdown.cancel();
             // 未結束的連線（例如標頭只送一半）不受 graceful shutdown 控制，不得無限期等待。
-            match tokio::time::timeout(HTTP_DRAIN, &mut server).await {
-                Ok(result) => result.map_err(|e| e.to_string())?,
-                Err(_) => tracing::warn!("open HTTP connections did not finish within {HTTP_DRAIN:?}; exiting"),
+            if tokio::time::timeout(HTTP_DRAIN, &mut server).await.is_err() {
+                tracing::warn!("open HTTP connections did not finish within {HTTP_DRAIN:?}; exiting");
             }
             return if normal {Ok(())} else {Err(format!("private daemon stopped: {result:?}"))};
         }

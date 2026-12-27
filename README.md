@@ -109,6 +109,8 @@ sudo docker compose -p cracamole --env-file .env -f app/docker/compose.yml up -d
 **更新版本**
 
 > **升級注意：** 若你是用網域名稱（含區網主機名稱如 `nas.local`）或透過反向代理開啟本服務，**升級前必須先在 `.env` 設定 `CRACAMOLE_ALLOWED_HOSTS`**，否則升級後頁面會回 `421`。以 `localhost` 或 IP 位址開啟不需設定。使用自訂的 compose 檔時，也要把這個變數傳進容器。詳見「[Host 檢查](#host-檢查)」。
+>
+> 用下方的 `deploy.sh` 部署時，還要先更新主機上的 `compose.yml`（README 的目錄結構為 `cd /opt/cracamole/app && sudo git pull`）：腳本只更換程式映像，舊的 `compose.yml` 不會把這個變數傳進容器。`/health` 不受 Host 檢查限制，因此漏設時腳本仍會顯示部署成功、不會自動回退；部署後請以平常使用的網址開啟頁面確認。
 
 ```sh
 cd /opt/cracamole/app && sudo git pull
@@ -165,7 +167,16 @@ CRACAMOLE_TRUSTED_PROXIES=127.0.0.1,::1
 
 啟用 SSH 檔案傳輸時另請確認（詳見「[SSH 檔案傳輸](#ssh-檔案傳輸sftp)」）：上傳是分段的 `POST`，每塊 1 MiB（nginx 預設的 `client_max_body_size 1m` 剛好容得下）；下載是單一串流回應，大小可達單檔上限，代理不可緩衝整個回應或限制下載大小與時間。
 
+服務本身限制同時連線數（全域 512、單一直連 IP 128，見「[安全邊界](#安全邊界)」），反向代理仍應在前端限制單一客戶端。`limit_conn_zone` 須放在 `http` 區塊，其餘放在對外的 `server` 區塊。每個開啟中的終端機或桌面（WebSocket）與每個進行中的下載、上傳區塊請求都各佔一條連線（HTTP/2 時每個並行請求都算一條）；一個瀏覽器開滿 32 個 tunnel 再加一般請求與檔案傳輸約 38 條，下例的 64 留有餘裕。多人經同一個 NAT 存取時請調高。
+
 ```nginx
+# http 區塊
+limit_conn_zone $binary_remote_addr zone=cracamole_conn:10m;
+
+# server 區塊
+client_header_timeout 10s;
+limit_conn cracamole_conn 64;
+
 location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
@@ -179,6 +190,8 @@ location / {
     proxy_send_timeout 3600s;
 }
 ```
+
+服務會關閉閒置超過 10 秒的 keep-alive 連線。若代理另行設定了到本服務的連線重用（例如 Nginx `upstream` 的 `keepalive`），請讓代理先於服務關閉閒置連線（Nginx 在 `upstream` 區塊加 `keepalive_timeout 5s;`），避免偶發的 `502`。
 
 ### 環境變數
 
@@ -345,6 +358,7 @@ docker compose -p cracamole logs cracamole | grep 'sid=60838dbd'
 ## 安全邊界
 
 1. **驗證與 Session**：密碼由環境變數提供、無預設值、至少 12 字元；Argon2id 雜湊（併發受限）；登入限流只計失敗：每個來源（IPv4 位址，或 IPv6 /64）60 秒內最多 10 次，超限 `429`，登入成功即清除；全部來源 60 秒內失敗超過 30 次後，每次驗證前加入漸進延遲（最多 2 秒，只延遲不拒絕）；來源表上限 1024 筆，滿了淘汰最舊者；`Host` 只接受 `localhost`、IP 位址與設定的名稱（`421`）；Cookie 為 `HttpOnly; SameSite=Strict`、8 小時、存於記憶體；狀態變更 API 與 WebSocket 升級強制同源檢查；登出、到期或收到 `SIGTERM`／`SIGINT` 時立即中止該 Session 的所有 tunnel 與探測。
+   - **連線逾時與上限**（固定值，不可設定）：服務只使用 HTTP/1。請求標頭須在 10 秒內送完（閒置 keep-alive 亦為 10 秒）；登入與 WebRTC signaling 的請求內容須在 10 秒內送完，逾時回 `408`。同時連線（含 WebSocket）全域最多 512 條、單一直連 IP（IPv6 以 /64 計）最多 128 條，超過的新連線立即關閉並記警告（每分鐘最多一行）；`CRACAMOLE_TRUSTED_PROXIES` 列出的代理不受單一 IP 上限限制。未設定受信任代理、或經 NAT 存取時，所有使用者共用同一個 128 條額度。回應傳送（下載）沒有時限，刻意慢讀的客戶端只受連線上限約束。
 2. **主機身分**：SSH 嚴格比對 `known_hosts`（含 `@revoked`），首次連線先阻擋並顯示 SHA-256 指紋供核對，**絕不靜默降級為不驗證**；RDP 預設驗證憑證鏈，自簽憑證可核對後釘選指紋。探測全系統最多 4 併發、10 秒逾時，且不傳送登入帳密。
 3. **資源預算**：RDP 與 VNC 桌面單邊上限 4096px，全程序圖形記憶體分別為 512 MiB／256 MiB；VNC 有解壓縮上限，且設了帳密卻只提供「無驗證」時拒絕連線。剪貼簿每連線最多 4 條串流、256 KiB；SSH／Telnet 貼上會過濾 `ESC` 與危險控制字元。
 4. **機密保存（重要）**：連線設定以原子替換寫入 `/data/connections.json`（目錄 `0700`、檔案 `0600`）。**密碼、私鑰、密語目前以明文保存，尚未實作靜態加密**，請保護 Docker volume、備份與 `.env`。HTTP API 只回傳 `configured_secrets` 清單，不回傳機密原文。

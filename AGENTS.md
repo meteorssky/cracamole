@@ -17,7 +17,7 @@
 - 管理員帳密由環境變數提供，沒有正式預設密碼。沿用 Argon2id、HttpOnly／SameSite cookie、同源檢查與登入限流；登出、session 到期與關機須關閉相關 tunnel。
 - SSH 未知金鑰必須先核對指紋並保存信任，不得自動略過驗證；撤銷優先於允許，不支援的安全標記與無效 known_hosts 必須拒絕載入。主機身分探測有總時限與共用併發額度，並隨 session／關機取消。
 - 代理來源只透過 `CRACAMOLE_TRUSTED_PROXIES` 明確列出的 peer IP 信任其覆寫的單一 `X-Real-IP`；不得直接信任任意轉送標頭。設定方式見 README。
-- `/health` 以外的請求只接受 `Host` 為 `localhost`、IP 位址字面值或 `CRACAMOLE_ALLOWED_HOSTS` 列出的名稱（防 DNS rebinding）；Secure cookie 啟用時同源檢查只接受 `https`。登入限流只計失敗，且須在驗證前預扣。
+- `/health` 以外的請求只接受 `Host` 為 `localhost`、IP 位址字面值或 `CRACAMOLE_ALLOWED_HOSTS` 列出的名稱（防 DNS rebinding）；Secure cookie 啟用時同源檢查只接受 `https`。登入限流只計失敗，且須在驗證前預扣。HTTP 連線由 `serve.rs` 服務（僅 HTTP/1），須保有標頭／請求內容時限與全域、單一來源連線上限，額度隨 socket（含 WebSocket）結束才歸還；新增「驗證前就讀取內容」的路由須掛 `limit_body_read`。
 - RDP／VNC 解碼圖必須在配置前驗證遠端尺寸並取得共用記憶體額度；VNC 設定了帳密卻只收到「無驗證」時須拒絕連線，不得降級；剪貼簿須限制活動串流數、總 bytes 與閒置時間。終端機貼上不得讓文字內的 ESC／控制碼突破 bracketed paste 邊界。
 - SFTP 檔案內容走 HTTP（分段 POST 上傳、一次性 ticket 下載），不走 Guacamole 指令通道；每個端點須登入，除下載 GET 外檢查同源。tunnel 結束必定移除其檔案登記並中止傳輸。記憶體用量不得隨檔案大小成長；日誌不得含檔案內容、遠端路徑、檔名、遠端錯誤訊息文字、ticket 或 upload id；以 `transfer=` 流水編號串起同一次傳輸。`sftp-root-directory` 只是起始目錄，不得宣稱為隔離。
 - 連線設定保存於私有 JSON／Docker volume。機密目前未做靜態加密，Unix 目錄／檔案權限為 0700／0600；不得宣稱已加密。API 不回傳密碼、私鑰或密語；不得寫入 URL、日誌或 Git。目的地及安全設定不變時，編輯未提供的機密保留，明確空值清除；變更協定、主機、連接埠或安全設定時不得沿用未提供的機密。

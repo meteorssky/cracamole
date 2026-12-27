@@ -23,6 +23,8 @@ use cracamole_store as store;
 /// Phase 3 Stage 0b: server-side H.264 WebRTC sender session. Public so the
 /// loopback integration test (and later stages wiring signaling) can reach it.
 pub mod rtc;
+/// HTTP 服務迴圈與連線逾時、數量上限。
+pub mod serve;
 mod trust;
 mod tunnel;
 pub use config::{TurnConfig, WebRtcConfig};
@@ -282,7 +284,10 @@ pub async fn router(config: WebConfig) -> Result<Router, String> {
         .route("/", get(|| async { Html(assets::index()) }))
         .route("/assets/{*path}", get(asset))
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
-        .route("/api/login", post(login))
+        .route(
+            "/api/login",
+            post(login).layer(middleware::from_fn(serve::limit_body_read)),
+        )
         .route("/api/logout", post(logout))
         .route("/api/session", get(session))
         .route("/api/protocols", get(protocols::list))
@@ -302,7 +307,11 @@ pub async fn router(config: WebConfig) -> Result<Router, String> {
             get(detail).put(update).delete(remove),
         )
         .route("/api/connections/{id}/tunnel", get(tunnel::upgrade))
-        .route("/api/connections/{id}/webrtc", post(tunnel::webrtc_signal))
+        .route(
+            "/api/connections/{id}/webrtc",
+            // 這個 handler 解析內容後才驗證登入。
+            post(tunnel::webrtc_signal).layer(middleware::from_fn(serve::limit_body_read)),
+        )
         .route(
             "/api/connections/{id}/certificate",
             post(trust::certificate),
