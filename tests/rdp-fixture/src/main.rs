@@ -141,6 +141,19 @@ impl CredentialValidator for Validator {
 }
 impl RdpServerInputHandler for InputHandler {
     fn keyboard(&mut self, event: KeyboardEvent) {
+        // Lock-key state from the client, and whether Caps Lock itself ever reached the server.
+        if let KeyboardEvent::Synchronize(flags) = &event {
+            let _ = std::fs::write(self.directory.join("lock-sync"), flags.bits().to_string());
+        }
+        if matches!(
+            event,
+            KeyboardEvent::Pressed {
+                code: 0x3a,
+                extended: false
+            }
+        ) {
+            let _ = std::fs::write(self.directory.join("caps-lock-forwarded"), b"yes");
+        }
         let expected = match self.secure_attention_step {
             0 => matches!(event, KeyboardEvent::Pressed { code: 0x1d, extended: false }),
             1 => matches!(event, KeyboardEvent::Pressed { code: 0x38, extended: false }),

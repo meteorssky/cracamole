@@ -351,3 +351,60 @@ async fn rdp_desktop_stays_on_the_classic_path_without_webrtc() {
         .expect("session task panicked")
         .expect("session ended with an error");
 }
+
+/// The browser has already applied the local Caps Lock to each letter, so the server keeps the
+/// remote Caps Lock off: the first input carries a lock-key sync (Num Lock only) and the Caps
+/// Lock key itself never reaches the remote. Otherwise a reconnected Windows session that kept
+/// its Caps Lock on would invert every letter.
+#[tokio::test]
+async fn rdp_input_syncs_lock_keys_and_never_forwards_caps_lock() {
+    let Some(binary) = fixture_binary() else {
+        eprintln!("skip: rdp-fixture binary not found (build tests/rdp-fixture or set CRACAMOLE_RDP_FIXTURE)");
+        return;
+    };
+    let (mut client, server, fixture) = rdp_session(binary, false, None).await;
+    client.expect("sync").await;
+    let key = |keysym: u32, pressed: bool| {
+        guac_protocol::Instruction::new("key", [keysym.to_string(), u8::from(pressed).to_string()])
+    };
+    for instruction in [
+        key(0xffe5, true),
+        key(0xffe5, false),
+        key(0x7a, true),
+        key(0x7a, false),
+    ] {
+        client.send(instruction).await.unwrap();
+    }
+    let directory = fixture.directory.path().to_path_buf();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !directory.join("key").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the fixture never received the 'z' key");
+    assert_eq!(
+        std::fs::read_to_string(directory.join("lock-sync"))
+            .ok()
+            .as_deref(),
+        Some("2"),
+        "lock keys were not synchronised (expected Num Lock only)"
+    );
+    assert!(
+        !directory.join("caps-lock-forwarded").exists(),
+        "Caps Lock must not be forwarded to the remote"
+    );
+
+    client
+        .send(guac_protocol::Instruction::new(
+            "disconnect",
+            Vec::<String>::new(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), server)
+        .await
+        .expect("session task did not finish")
+        .expect("session task panicked")
+        .expect("session ended with an error");
+}

@@ -19,6 +19,9 @@ const KEYPAD: [u8; 10] = [0x52, 0x4f, 0x50, 0x51, 0x4b, 0x4c, 0x4d, 0x47, 0x48, 
 
 /// Shift state is sent as separate Shift key events by the browser, so shifted and
 /// unshifted symbols map to the same physical key.
+///
+/// Caps Lock (0xffe5) is never forwarded: the browser has already applied the local Caps Lock
+/// to each letter's keysym, and the remote Caps Lock is kept off (see `session.rs`).
 pub fn map(keysym: u32) -> Option<Key> {
     let k = match keysym {
         0xff08 => s(0x0e), // BackSpace
@@ -51,7 +54,6 @@ pub fn map(keysym: u32) -> Option<Key> {
         0xffe2 => s(0x36),                                    // Shift_R
         0xffe3 => s(0x1d),                                    // Control_L
         0xffe4 => e(0x1d),                                    // Control_R
-        0xffe5 => s(0x3a),                                    // Caps_Lock
         0xffe9 => s(0x38),                                    // Alt_L
         0xffea => e(0x38),                                    // Alt_R
         0xfe03 => e(0x38),                                    // ISO_Level3_Shift (AltGr)
@@ -153,6 +155,11 @@ mod tests {
             assert!(!needs_shift(c as u32), "{c}");
         }
         assert!(!needs_shift(0xffe1));
+    }
+
+    #[test]
+    fn caps_lock_is_not_forwarded() {
+        assert!(map(0xffe5).is_none());
     }
 
     #[test]

@@ -118,6 +118,9 @@ pub async fn run_rdp(mut ctx: SessionCtx, settings: RdpSettings) -> Result<(), S
     let mut local_clipboard: Option<String> = None;
     let mut clip_stream: u32 = 0x4000_0000;
     let mut resize: Option<((u32, u32), Instant)> = None;
+    // Lock keys are synchronised with the first input, and again after a reactivation: Windows
+    // keeps a reconnected session's Caps Lock, which would otherwise invert every letter.
+    let mut lock_sync_due = true;
 
     // The Guacamole client leaves WAITING only upon the first `sync`. On the
     // WebRTC media path the classic flush cadence never runs (frames go to the
@@ -188,14 +191,18 @@ pub async fn run_rdp(mut ctx: SessionCtx, settings: RdpSettings) -> Result<(), S
                 if settings.read_only {
                     continue;
                 }
-                let shift_down = input.is_key_pressed(SHIFT_L) || input.is_key_pressed(SHIFT_R);
-                let operations = operations_for(event, &mut buttons, shift_down);
+                let shift = Shift { left: input.is_key_pressed(SHIFT_L), right: input.is_key_pressed(SHIFT_R) };
+                let operations = operations_for(event, &mut buttons, shift);
                 if operations.is_empty() {
                     continue;
                 }
-                let events = input.apply(operations);
+                let mut events = input.apply(operations);
                 if events.is_empty() {
                     continue;
+                }
+                if lock_sync_due {
+                    lock_sync_due = false;
+                    events.insert(0, lock_sync());
                 }
                 let outputs = stage
                     .process_fastpath_input(&mut image, &events)
@@ -212,6 +219,7 @@ pub async fn run_rdp(mut ctx: SessionCtx, settings: RdpSettings) -> Result<(), S
                         // the new desktop size on the next frame.
                         video = None;
                         dirty = true;
+                        lock_sync_due = true;
                     }
                 }
                 dirty |= !pending.is_empty();
@@ -236,6 +244,7 @@ pub async fn run_rdp(mut ctx: SessionCtx, settings: RdpSettings) -> Result<(), S
                         // the new desktop size on the next frame.
                         video = None;
                         dirty = true;
+                        lock_sync_due = true;
                     }
                 }
                 dirty |= !pending.is_empty();
@@ -546,19 +555,55 @@ fn paint(
 const SHIFT_L: Scancode = Scancode::from_u8(false, 0x2a);
 const SHIFT_R: Scancode = Scancode::from_u8(false, 0x36);
 
-fn operations_for(event: InputEvent, buttons: &mut u32, shift_down: bool) -> Vec<Operation> {
+/// Which Shift keys the remote currently holds down.
+#[derive(Clone, Copy, Default)]
+struct Shift {
+    left: bool,
+    right: bool,
+}
+
+impl Shift {
+    fn down(self) -> bool {
+        self.left || self.right
+    }
+
+    fn keys(self) -> impl Iterator<Item = Scancode> {
+        [(self.left, SHIFT_L), (self.right, SHIFT_R)]
+            .into_iter()
+            .filter_map(|(down, key)| down.then_some(key))
+    }
+}
+
+/// Remote Caps Lock off, Num Lock on. The browser already applied the local Caps Lock to each
+/// letter, so the remote one must not apply it again; Num Lock matches the keypad digits the
+/// keymap sends.
+fn lock_sync() -> ironrdp_pdu::input::fast_path::FastPathInputEvent {
+    ironrdp_input::synchronize_event(false, true, false, false)
+}
+
+fn operations_for(event: InputEvent, buttons: &mut u32, shift: Shift) -> Vec<Operation> {
     match event {
         InputEvent::Key { keysym, pressed } => match keymap::map(keysym) {
             Some(Key::Scan(code)) if pressed => {
                 // Clients that send a shifted symbol without a Shift key event (on-screen
                 // keyboards, scripted input) still get the right character.
-                if keymap::needs_shift(keysym) && !shift_down {
+                if keymap::needs_shift(keysym) && !shift.down() {
                     vec![
                         Operation::KeyPressed(SHIFT_L),
                         Operation::KeyPressed(code),
                         Operation::KeyReleased(code),
                         Operation::KeyReleased(SHIFT_L),
                     ]
+                } else if shift.down()
+                    && char::from_u32(keysym).is_some_and(|c| c.is_ascii_lowercase())
+                {
+                    // Shift with the local Caps Lock on types a lowercase letter; the remote
+                    // Caps Lock is off, so the held Shift is lifted for this one key.
+                    let mut ops: Vec<Operation> =
+                        shift.keys().map(Operation::KeyReleased).collect();
+                    ops.extend([Operation::KeyPressed(code), Operation::KeyReleased(code)]);
+                    ops.extend(shift.keys().map(Operation::KeyPressed));
+                    ops
                 } else {
                     vec![Operation::KeyPressed(code)]
                 }
@@ -691,5 +736,90 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn key_ops(keysym: u32, shift: Shift) -> Vec<String> {
+        let mut buttons = 0;
+        operations_for(
+            InputEvent::Key {
+                keysym,
+                pressed: true,
+            },
+            &mut buttons,
+            shift,
+        )
+        .iter()
+        .map(|op| format!("{op:?}"))
+        .collect()
+    }
+
+    fn ops(expected: &[Operation]) -> Vec<String> {
+        expected.iter().map(|op| format!("{op:?}")).collect()
+    }
+
+    const KEY_A: Scancode = Scancode::from_u8(false, 0x1e);
+    const LEFT: Shift = Shift {
+        left: true,
+        right: false,
+    };
+
+    #[test]
+    fn caps_lock_key_is_not_sent_to_the_remote() {
+        assert!(key_ops(0xffe5, Shift::default()).is_empty());
+        assert!(key_ops(0xffe5, LEFT).is_empty());
+    }
+
+    #[test]
+    fn letter_case_follows_the_keysym_not_the_remote_caps_lock() {
+        // Local Caps Lock on, no Shift: the browser sends 'A'.
+        assert_eq!(
+            key_ops(0x41, Shift::default()),
+            ops(&[
+                Operation::KeyPressed(SHIFT_L),
+                Operation::KeyPressed(KEY_A),
+                Operation::KeyReleased(KEY_A),
+                Operation::KeyReleased(SHIFT_L),
+            ])
+        );
+        // Local Caps Lock on with Shift held: the browser sends 'a', so Shift is lifted.
+        assert_eq!(
+            key_ops(
+                0x61,
+                Shift {
+                    left: true,
+                    right: true
+                }
+            ),
+            ops(&[
+                Operation::KeyReleased(SHIFT_L),
+                Operation::KeyReleased(SHIFT_R),
+                Operation::KeyPressed(KEY_A),
+                Operation::KeyReleased(KEY_A),
+                Operation::KeyPressed(SHIFT_L),
+                Operation::KeyPressed(SHIFT_R),
+            ])
+        );
+        assert_eq!(
+            key_ops(0x61, Shift::default()),
+            ops(&[Operation::KeyPressed(KEY_A)])
+        );
+        assert_eq!(key_ops(0x41, LEFT), ops(&[Operation::KeyPressed(KEY_A)]));
+    }
+
+    #[test]
+    fn shift_stays_held_for_non_letters() {
+        let tab = Scancode::from_u8(false, 0x0f);
+        assert_eq!(key_ops(0xff09, LEFT), ops(&[Operation::KeyPressed(tab)]));
+        let one = Scancode::from_u8(false, 0x02);
+        assert_eq!(key_ops(0x31, LEFT), ops(&[Operation::KeyPressed(one)]));
+    }
+
+    #[test]
+    fn lock_sync_turns_caps_lock_off_and_num_lock_on() {
+        use ironrdp_pdu::input::fast_path::{FastPathInputEvent, SynchronizeFlags};
+        assert_eq!(
+            lock_sync(),
+            FastPathInputEvent::SyncEvent(SynchronizeFlags::NUM_LOCK)
+        );
     }
 }
