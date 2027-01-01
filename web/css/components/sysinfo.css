@@ -18,7 +18,7 @@
 }
 
 /* leave the helper keys uncovered */
-.stage:has(> .keybar:not([hidden])) > .sysinfo {
+.stage:has(.stage__dock > .keybar:not([hidden])) > .sysinfo {
   max-block-size: calc(100% - var(--statusbar-h) - var(--tap) - var(--space-7));
 }
 

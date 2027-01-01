@@ -213,8 +213,8 @@
               <button id="copy-clipboard" class="btn btn--small" type="button">複製內容</button>
             </div>
           </section>
+          <div id="keybar" class="keybar" role="toolbar" aria-label="輔助按鍵" hidden></div>
         </div>
-        <div id="keybar" class="keybar" role="toolbar" aria-label="輔助按鍵" hidden></div>
       </main>
     </div>
 
@@ -260,12 +260,12 @@
         </button>
         <div id="toolbar-menu" class="statusbar__menu" role="menu" aria-label="更多" hidden>
           <div id="menu-connection" class="statusbar__section" role="group" aria-label="連線工具" hidden>
-            <button id="toggle-stats" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="stats-panel" disabled>連線資訊</button>
-            <button id="toggle-sysinfo" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="sysinfo-panel" hidden disabled>主機資訊</button>
-            <button id="toggle-files" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="files-panel" hidden disabled>檔案</button>
-            <button id="toggle-keybar" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="keybar" disabled>輔助鍵</button>
+            <button id="toggle-stats" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="stats-panel" disabled title="連線資訊"><svg class="statusbar__icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="statusbar__label">連線資訊</span></button>
+            <button id="toggle-sysinfo" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="sysinfo-panel" hidden disabled title="主機資訊"><svg class="statusbar__icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="statusbar__label">主機資訊</span></button>
+            <button id="toggle-files" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="files-panel" hidden disabled title="檔案"><svg class="statusbar__icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="statusbar__label">檔案</span></button>
+            <button id="toggle-keybar" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitemcheckbox" tabindex="-1" aria-checked="false" aria-controls="keybar" disabled title="輔助鍵"><svg class="statusbar__icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h20v12H2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="statusbar__label">輔助鍵</span></button>
             <button id="send-cad" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" hidden>Ctrl+Alt+Del</button>
-            <button id="collapse-chrome" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" aria-expanded="true" disabled>最大畫面</button>
+            <button id="collapse-chrome" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" aria-expanded="true" disabled title="最大畫面"><svg class="statusbar__icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM8 15l4 4 4-4M12 8v11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="statusbar__label">最大畫面</span></button>
           </div>
           <div id="menu-session" class="statusbar__section" role="group" aria-label="工作階段" hidden>
             <button id="back-to-menu" class="btn btn--quiet btn--small statusbar__item" type="button" role="menuitem" tabindex="-1" hidden>← 返回選單</button>
