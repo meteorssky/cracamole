@@ -10,7 +10,7 @@ const live = { hasSession: true, connected: true };
 
 test('wide bar keeps labels, fullscreen and disconnect', async () => {
   const { toolbarLayout } = await load();
-  assert.deepStrictEqual(toolbarLayout(1280, live),
+  assert.deepStrictEqual(toolbarLayout(1100, live),
     { labels: true, sessionGroup: true, pasteGroup: true, recent: 'bar', tools: 'menu', fullscreen: 'bar', disconnect: 'bar' });
 });
 

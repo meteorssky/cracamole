@@ -16,7 +16,7 @@ import { initSysinfo, refreshSysinfo } from './sysinfo.js';
 import { initFiles, refreshFiles } from './files.js';
 import { clearUploadNotices, releaseFiles, unfinishedUploads } from './file-state.js';
 import {
-  autoCollapseChrome, isChromeCollapsed, noteChromeExpanded, setChromeCollapsed, setDrawerOpen, setDrawerOverlay, setToolbarState,
+  autoCollapseChrome, collapseChromeForFullscreen, isChromeCollapsed, noteChromeExpanded, setChromeCollapsed, setDrawerOpen, setDrawerOverlay, setToolbarState,
 } from './drawer.js';
 
 // Every open connection is a record; only `current` is on screen, the others stay connected.
@@ -167,6 +167,7 @@ function onSessionState(record, state, info) {
       record.autoCollapsed = true;
       autoCollapseChrome();
     }
+    collapseChromeForFullscreen();
     current.session.focus();
     return;
   }

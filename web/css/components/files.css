@@ -23,7 +23,7 @@
 }
 
 /* leave the helper keys uncovered */
-.stage:has(> .keybar:not([hidden])) > .files {
+.stage:has(.stage__dock > .keybar:not([hidden])) > .files {
   max-block-size: calc(100% - var(--statusbar-h) - var(--tap) - var(--space-7));
 }
 

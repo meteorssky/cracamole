@@ -161,10 +161,10 @@ test('ui: recent hosts and tools sit on the toolbar when it is wide enough', asy
     await expect(bar.getByRole('button', { name: 'Ctrl+Alt+Del' })).toBeVisible();
     const results = await new AxeBuilder({ page }).include('#recent-connections').include('#menu-connection').analyze();
     expect(results.violations.map(violation => `${violation.id}: ${violation.nodes.map(node => node.html).join(' | ')}`)).toEqual([]);
-    for (const width of [1920, 1500, 1499, 1000, 999, 390]) {
+    for (const width of [1920, 1200, 1199, 1000, 999, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(() => page.locator('#toolbar-menu #recent-connections').count()).toBe(width < 1000 ? 1 : 0);
-      await expect.poll(() => page.locator('#toolbar-menu #menu-connection').count()).toBe(width < 1500 ? 1 : 0);
+      await expect.poll(() => page.locator('#toolbar-menu #menu-connection').count()).toBe(width < 1200 ? 1 : 0);
       await info.attach(`bar-${width}`, { body: await bar.screenshot({ path: info.outputPath(`bar-${width}.png`) }), contentType: 'image/png' });
       expect(await bar.evaluate(node => node.scrollWidth - node.clientWidth), `overflow at ${width}`).toBeLessThanOrEqual(0);
     }

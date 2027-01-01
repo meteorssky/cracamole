@@ -262,6 +262,15 @@ test('retained sessions stay connected while switching hosts', async ({ page, re
   await expect(page.locator('.terminal-pane')).toHaveCount(2);
   await expect(page.locator('.terminal-pane:not([data-hidden])')).toHaveCount(1);
   await expect.poll(() => visibleInk(page), { timeout: 20000 }).toBeGreaterThan(100);
+  // 工具列上的操作按鈕只顯示圖示，名稱留給螢幕報讀器與提示；連線庫保留文字。
+  const toolbar = page.locator('#statusbar');
+  for (const [id, name] of [['quick-paste', '貼上本機剪貼簿'], ['toggle-fullscreen', '全螢幕'], ['disconnect', '中斷連線']]) {
+    await expect(toolbar.getByRole('button', { name, exact: true })).toBeVisible();
+    await expect(page.locator(`#${id}`)).toHaveAttribute('title', name);
+    expect((await page.locator(`#${id} .statusbar__label`).boundingBox()).width).toBeLessThanOrEqual(1);
+    await expect(page.locator(`#${id} .statusbar__icon`)).toBeVisible();
+  }
+  expect((await page.locator('#toggle-library .statusbar__label').boundingBox()).width).toBeGreaterThan(10);
   // 狀態列不得蓋住遠端畫面；收合後空間讓給遠端，展開後恢復原尺寸。
   const paneBox = () => page.locator('.terminal-pane:not([data-hidden])').boundingBox();
   const before = await paneBox();
@@ -284,6 +293,46 @@ test('retained sessions stay connected while switching hosts', async ({ page, re
   await expect(stats.locator('.stats__row', { hasText: '協定' }).locator('dd')).toHaveText('SSH');
   await page.getByRole('button', { name: '關閉連線資訊' }).click();
   await expect(stats).toBeHidden();
+  // 輔助鍵列：浮在畫面底部、位於狀態列上方，開關都不改變遠端畫面尺寸。
+  const keybar = page.getByRole('toolbar', { name: '輔助按鍵' });
+  await menuClick(page, '#toggle-keybar');
+  await expect(keybar).toBeVisible();
+  expect(await paneBox()).toEqual(before);
+  const keys = await keybar.boundingBox();
+  expect(keys.y + keys.height).toBeLessThanOrEqual(bar.y + 1);
+  await menuClick(page, '#toggle-clipboard');
+  const clip = await page.locator('#clipboard-panel').boundingBox();
+  expect(clip.y + clip.height).toBeLessThanOrEqual(keys.y + 1);
+  expect(await paneBox()).toEqual(before);
+  await menuClick(page, '#toggle-clipboard');
+  await menuClick(page, '#toggle-keybar');
+  await expect(keybar).toBeHidden();
+  expect(await paneBox()).toEqual(before);
+  // 全螢幕：連線中自動收起工具列；手動展開後在這次全螢幕內不再收起，離開全螢幕恢復工具列。
+  const statusbar = page.locator('#statusbar');
+  const isFullscreen = () => page.evaluate(() => Boolean(document.fullscreenElement));
+  await page.locator('#toggle-fullscreen').click();
+  await expect.poll(isFullscreen).toBe(true);
+  await expect(statusbar).toBeHidden();
+  // 視窗大小依瀏覽器的全螢幕實作而定；收起後遠端畫面要延伸到最底部。
+  await expect.poll(async () => {
+    const box = await paneBox();
+    return Math.round(box.y + box.height) - await page.evaluate(() => innerHeight);
+  }).toBe(0);
+  await page.locator('#expand-chrome').click();
+  await expect(statusbar).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(statusbar).toBeVisible();
+  await page.evaluate(() => document.exitFullscreen());
+  await expect.poll(isFullscreen).toBe(false);
+  await expect(statusbar).toBeVisible();
+  await page.locator('#toggle-fullscreen').click();
+  await expect.poll(isFullscreen).toBe(true);
+  await expect(statusbar).toBeHidden();
+  await page.evaluate(() => document.exitFullscreen());
+  await expect.poll(isFullscreen).toBe(false);
+  await expect(statusbar).toBeVisible();
+  await expect.poll(paneBox).toEqual(before);
   // 返回選單也保留；「中斷連線」只關閉目前這一條。
   await menuClick(page, '#back-to-menu');
   await expect(page.locator('#terminal-status')).toHaveText('未連線');

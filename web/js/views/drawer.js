@@ -142,10 +142,10 @@ export function setDrawerOverlay(overlay) {
 
 // ---- bottom toolbar: one row; what does not fit lives in the "more" menu ----
 
-export const TOOLBAR_LABELS_MIN = 720; // below: icons only
+export const TOOLBAR_LABELS_MIN = 720; // below: the library button drops its text too
 export const TOOLBAR_SESSION_MIN = 480; // below: fullscreen and disconnect move into the menu
 export const TOOLBAR_RECENT_MIN = 1000; // from here: recent hosts are one click away on the row
-export const TOOLBAR_TOOLS_MIN = 1500; // from here: the connection tools are on the row too
+export const TOOLBAR_TOOLS_MIN = 1200; // from here: the connection tools are on the row too
 export const SHORT_VIEWPORT = 500;
 
 // Pure: decides from the toolbar's own width what stays on the row.
@@ -170,9 +170,35 @@ export function shouldAutoCollapse(viewportHeight, userExpanded) {
 
 let toolbarState = { hasSession: false, connected: false };
 let userExpandedChrome = false;
+// Fullscreen hides the toolbar while connected. Expanding it by hand keeps it open until
+// fullscreen is left; entering fullscreen again hides it again.
+let fullscreenCollapsed = false; // hidden by fullscreen, so leaving fullscreen brings it back
+let fullscreenExpanded = false; // expanded by hand during this fullscreen
 
 export function noteChromeExpanded() {
-  userExpandedChrome = true;
+  if (document.fullscreenElement) {
+    fullscreenExpanded = true;
+    fullscreenCollapsed = false;
+  } else {
+    userExpandedChrome = true;
+  }
+}
+
+export function collapseChromeForFullscreen() {
+  if (!document.fullscreenElement || fullscreenExpanded || !toolbarState.connected || isChromeCollapsed()) return;
+  setChromeCollapsed(true);
+  fullscreenCollapsed = true;
+}
+
+function onFullscreenChange() {
+  renderFullscreen();
+  fullscreenExpanded = false;
+  if (document.fullscreenElement) {
+    collapseChromeForFullscreen();
+    return;
+  }
+  if (fullscreenCollapsed && isChromeCollapsed()) setChromeCollapsed(false);
+  fullscreenCollapsed = false;
 }
 
 export function autoCollapseChrome() {
@@ -389,5 +415,5 @@ export function initDrawer() {
       toast('瀏覽器不允許切換全螢幕模式。');
     }
   });
-  document.addEventListener('fullscreenchange', renderFullscreen);
+  document.addEventListener('fullscreenchange', onFullscreenChange);
 }
